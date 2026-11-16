@@ -129,7 +129,7 @@ export interface Expense {
   expense_type_id: number;
   amount: number;
   description?: string | null;
-  payment_method: 'cash' | 'bank';
+  payment_method: 'drawer' | 'vault' | 'bank' | 'cash' | string;
   expense_date: string;
   notes: string | null;
   created_at?: string;
@@ -142,9 +142,9 @@ export interface Withdrawal {
   user_id?: number;
   withdrawn_by: string;
   amount: number;
-  source?: 'cash' | 'bank';
+  source?: 'drawer' | 'vault' | 'bank' | 'cash' | string;
   reason?: string;
-  payment_method: 'cash' | 'bank';
+  payment_method: 'drawer' | 'vault' | 'bank' | 'cash' | string;
   withdrawal_date: string;
   notes: string | null;
   created_at?: string;

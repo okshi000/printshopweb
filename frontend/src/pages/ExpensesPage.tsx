@@ -17,6 +17,8 @@ import {
   Pencil,
   Settings,
   Building2,
+  Inbox,
+  ShieldCheck,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -69,7 +71,7 @@ import { formatCurrency, formatDate } from '@/lib/utils';
 const expenseSchema = z.object({
   expense_type_id: z.string().min(1, 'نوع المصروف مطلوب'),
   amount: z.number().min(0.01, 'المبلغ يجب أن يكون أكبر من صفر'),
-  payment_method: z.enum(['cash', 'bank']),
+  payment_method: z.enum(['drawer', 'vault', 'bank', 'cash']),
   description: z.string().optional(),
   expense_date: z.date(),
   notes: z.string().optional(),
@@ -119,7 +121,7 @@ export default function ExpensesPage() {
     defaultValues: {
       expense_type_id: '',
       amount: 0,
-      payment_method: 'cash',
+      payment_method: 'drawer',
       description: '',
       expense_date: new Date(),
       notes: '',
@@ -312,7 +314,17 @@ export default function ExpensesPage() {
               </div>
               {hasPermission('expenses.create') && (
                 <Button
-                  onClick={() => { form.reset({ expense_date: new Date() }); setModalOpen(true); }}
+                  onClick={() => {
+                    form.reset({
+                      expense_type_id: '',
+                      amount: 0,
+                      payment_method: 'drawer',
+                      description: '',
+                      expense_date: new Date(),
+                      notes: '',
+                    });
+                    setModalOpen(true);
+                  }}
                   className="gap-2 shadow-lg shadow-red-500/25 bg-red-500 hover:bg-red-600"
                 >
                   <Plus className="h-4 w-4" />
@@ -375,12 +387,21 @@ export default function ExpensesPage() {
                             <TableCell>
                               <Badge 
                                 variant="outline" 
-                                className={expense.payment_method === 'bank' 
-                                  ? 'border-blue-500 text-blue-500' 
-                                  : 'border-green-500 text-green-500'
+                                className={
+                                  expense.payment_method === 'drawer'
+                                    ? 'border-emerald-500 text-emerald-600 bg-emerald-50 dark:bg-emerald-950/30'
+                                    : expense.payment_method === 'vault'
+                                    ? 'border-purple-500 text-purple-600 bg-purple-50 dark:bg-purple-950/30'
+                                    : expense.payment_method === 'bank'
+                                    ? 'border-blue-500 text-blue-600 bg-blue-50 dark:bg-blue-950/30'
+                                    : 'border-green-500 text-green-600 bg-green-50 dark:bg-green-950/30'
                                 }
                               >
-                                {expense.payment_method === 'bank' ? (
+                                {expense.payment_method === 'drawer' ? (
+                                  <><Inbox className="h-3 w-3 ml-1" /> درج المكتب</>
+                                ) : expense.payment_method === 'vault' ? (
+                                  <><ShieldCheck className="h-3 w-3 ml-1" /> الخزينة الرئيسية</>
+                                ) : expense.payment_method === 'bank' ? (
                                   <><Building2 className="h-3 w-3 ml-1" /> بنكي</>
                                 ) : (
                                   <><Wallet className="h-3 w-3 ml-1" /> نقدي</>
@@ -693,22 +714,31 @@ export default function ExpensesPage() {
             </div>
 
             <div className="space-y-2">
-              <Label>طريقة الدفع *</Label>
-              <Select value={form.watch('payment_method')} onValueChange={(v) => form.setValue('payment_method', v as 'cash' | 'bank')}>
+              <Label>طريقة / حساب الدفع *</Label>
+              <Select 
+                value={form.watch('payment_method')} 
+                onValueChange={(v) => form.setValue('payment_method', v as 'drawer' | 'vault' | 'bank' | 'cash')}
+              >
                 <SelectTrigger>
-                  <SelectValue placeholder="اختر طريقة الدفع" />
+                  <SelectValue placeholder="اختر حساب الدفع" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="cash">
+                  <SelectItem value="drawer">
                     <div className="flex items-center gap-2">
-                      <Wallet className="h-4 w-4 text-green-600" />
-                      نقدي (الخزينة)
+                      <Inbox className="h-4 w-4 text-emerald-600" />
+                      درج المكتب (نقدي)
+                    </div>
+                  </SelectItem>
+                  <SelectItem value="vault">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-purple-600" />
+                      الخزينة الرئيسية (نقدي)
                     </div>
                   </SelectItem>
                   <SelectItem value="bank">
                     <div className="flex items-center gap-2">
                       <Building2 className="h-4 w-4 text-blue-600" />
-                      بنكي
+                      حساب المصرف (بنكي)
                     </div>
                   </SelectItem>
                 </SelectContent>
