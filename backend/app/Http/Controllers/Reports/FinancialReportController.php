@@ -3,20 +3,28 @@
 namespace App\Http\Controllers\Reports;
 
 use App\Http\Controllers\Controller;
+use App\Models\CashBalance;
+use App\Models\Custody;
+use App\Models\Debt;
+use App\Models\Expense;
 use App\Models\Invoice;
 use App\Models\InvoiceItem;
-use App\Models\Expense;
-use App\Models\CashBalance;
-use App\Models\Debt;
-use App\Models\Product;
+use App\Models\InvoicePayment;
+use App\Models\InventoryItem;
+use App\Models\ItemCost;
+use App\Models\Supplier;
+use App\Models\SupplierPayment;
+use App\Models\Withdrawal;
+use Carbon\Carbon;
+use Carbon\CarbonPeriod;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Carbon\Carbon;
 
 /**
- * التقارير المالية
- * 
- * يتضمن: الملخص المالي، الإيرادات، المصروفات، الأرباح والخسائر
+ * التقارير المالية الشاملة
+ *
+ * يتضمن: الملخص المالي، الإيرادات عبر الفترات، المصروفات والتكاليف،
+ * قائمة الدخل التفصيلية، الميزانية العمومية، مؤشرات الأداء، والتصدير.
  */
 class FinancialReportController extends Controller
 {
@@ -29,92 +37,172 @@ class FinancialReportController extends Controller
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $rangeStart = $startDate . ' 00:00:00';
+        $rangeEnd = $endDate . ' 23:59:59';
 
-        // إجمالي الإيرادات (استبعاد الفواتير الملغاة)
-        $totalRevenue = Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->sum('total');
+        $invoiceQuery = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate]);
 
-        // إجمالي المصروفات
-        $totalExpenses = Expense::whereBetween('expense_date', [$startDate, $endDate])
+        $totalRevenue = (float) (clone $invoiceQuery)->sum('total');
+        $subtotalRevenue = (float) (clone $invoiceQuery)->sum('subtotal');
+        $totalDiscounts = (float) (clone $invoiceQuery)->sum('discount');
+        $invoiceCount = (int) (clone $invoiceQuery)->count();
+        $averageInvoice = $invoiceCount > 0 ? round($totalRevenue / $invoiceCount, 2) : 0.0;
+        $collectedFromInvoices = (float) (clone $invoiceQuery)->sum('paid_amount');
+        $uncollectedFromInvoices = (float) (clone $invoiceQuery)->sum('remaining_amount');
+
+        // التحصيل النقدي الفعلي خلال الفترة (حسب تاريخ الدفعة)
+        $actualCashCollected = (float) InvoicePayment::whereHas('invoice', function ($q) {
+                $q->where('status', '!=', 'cancelled');
+            })
+            ->whereBetween(DB::raw('COALESCE(payment_date, created_at)'), [$rangeStart, $rangeEnd])
             ->sum('amount');
 
-        // صافي الربح (الإيرادات - تكلفة البضاعة المباعة - المصروفات التشغيلية)
-        $totalCOGS = Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->sum('total_cost');
-        $netProfit = $totalRevenue - $totalCOGS - $totalExpenses;
+        $collectionRate = $totalRevenue > 0
+            ? round(($collectedFromInvoices / $totalRevenue) * 100, 2)
+            : 0.0;
 
-        // إجمالي الديون المعلقة
-        $totalDebts = Debt::where('is_paid', false)
-            ->sum('remaining_amount');
+        // التكاليف والمصروفات والأرباح
+        $totalCOGS = (float) (clone $invoiceQuery)->sum('total_cost');
+        $grossProfit = $totalRevenue - $totalCOGS;
+        $grossMargin = $totalRevenue > 0 ? round(($grossProfit / $totalRevenue) * 100, 2) : 0.0;
 
-        // الرصيد النقدي
+        $totalExpenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])
+            ->sum('amount');
+        $netProfit = $grossProfit - $totalExpenses;
+        $profitMargin = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0.0;
+
+        $totalWithdrawals = (float) Withdrawal::whereBetween('withdrawal_date', [$startDate, $endDate])
+            ->sum('amount');
+        $supplierPaymentsInPeriod = (float) SupplierPayment::whereBetween('created_at', [$rangeStart, $rangeEnd])
+            ->sum('amount');
+
+        // الأرصدة النقدية الحالية المفصلة
         $cashBalance = CashBalance::getBalance();
-        $totalCash = $cashBalance ? (float) $cashBalance->cash_balance + (float) $cashBalance->bank_balance : 0;
+        $drawerBalance = (float) ($cashBalance->drawer_balance ?? 0);
+        $vaultBalance = (float) ($cashBalance->vault_balance ?? 0);
+        $bankBalance = (float) ($cashBalance->bank_balance ?? 0);
+        $totalCashOnHand = $drawerBalance + $vaultBalance;
+        $totalCash = $totalCashOnHand + $bankBalance;
 
-        // حساب هامش الربح
-        $profitMargin = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0;
+        // الذمم والمستحقات الحالية
+        $customerReceivables = (float) Invoice::where('status', '!=', 'cancelled')->sum('remaining_amount');
+        $otherDebts = (float) Debt::where('is_paid', false)->sum('remaining_amount');
+        $totalDebts = $customerReceivables + $otherDebts;
+
+        $supplierPayables = (float) Supplier::where('is_active', true)->sum('total_debt');
+        $openCustodies = (float) Custody::where('status', 'open')
+            ->selectRaw('COALESCE(SUM(amount - spent_amount - returned_amount), 0) as total')
+            ->value('total');
 
         // مقارنة مع الفترة السابقة
         [$prevStartDate, $prevEndDate] = $this->previousPeriodDates($startDate, $endDate);
+        $prevInvoiceQuery = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate]);
 
-        $prevRevenue = Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
-            ->sum('total');
-        $prevExpenses = Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])
+        $prevRevenue = (float) (clone $prevInvoiceQuery)->sum('total');
+        $prevCOGS = (float) (clone $prevInvoiceQuery)->sum('total_cost');
+        $prevGrossProfit = $prevRevenue - $prevCOGS;
+        $prevExpenses = (float) Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])
             ->sum('amount');
-        $prevCOGS = Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
-            ->sum('total_cost');
-        $prevNetProfit = $prevRevenue - $prevCOGS - $prevExpenses;
+        $prevNetProfit = $prevGrossProfit - $prevExpenses;
 
         $revenueGrowth = $prevRevenue > 0
             ? round((($totalRevenue - $prevRevenue) / $prevRevenue) * 100, 2)
-            : 0;
+            : 0.0;
+        $cogsGrowth = $prevCOGS > 0
+            ? round((($totalCOGS - $prevCOGS) / $prevCOGS) * 100, 2)
+            : 0.0;
         $expensesGrowth = $prevExpenses > 0
             ? round((($totalExpenses - $prevExpenses) / $prevExpenses) * 100, 2)
-            : 0;
+            : 0.0;
+        $grossProfitGrowth = $prevGrossProfit != 0
+            ? round((($grossProfit - $prevGrossProfit) / abs($prevGrossProfit)) * 100, 2)
+            : 0.0;
         $profitGrowth = $prevNetProfit != 0
             ? round((($netProfit - $prevNetProfit) / abs($prevNetProfit)) * 100, 2)
-            : 0;
+            : 0.0;
 
         $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
 
         $response = [
-            'total_revenue' => (float) $totalRevenue,
-            'total_debts' => (float) $totalDebts,
-            'total_cash' => (float) $totalCash,
+            'total_revenue' => $totalRevenue,
+            'subtotal_revenue' => $subtotalRevenue,
+            'total_discounts' => $totalDiscounts,
+            'invoice_count' => $invoiceCount,
+            'average_invoice' => $averageInvoice,
+            'collected_from_invoices' => $collectedFromInvoices,
+            'uncollected_from_invoices' => $uncollectedFromInvoices,
+            'actual_cash_collected' => $actualCashCollected,
+            'collection_rate' => $collectionRate,
+            'customer_receivables' => $customerReceivables,
+            'other_debts' => $otherDebts,
+            'total_debts' => $totalDebts,
+            'total_cash' => $totalCash,
+            'cash_breakdown' => [
+                'drawer' => $drawerBalance,
+                'vault' => $vaultBalance,
+                'bank' => $bankBalance,
+                'total_cash_on_hand' => $totalCashOnHand,
+                'total' => $totalCash,
+            ],
+            'open_custodies' => $openCustodies,
             'revenue_growth' => $revenueGrowth,
             'period' => [
                 'start' => $startDate,
-                'end' => $endDate
-            ]
+                'end' => $endDate,
+            ],
+            'previous_period' => [
+                'start' => $prevStartDate,
+                'end' => $prevEndDate,
+                'total_revenue' => $prevRevenue,
+            ],
         ];
 
         if ($canViewCosts) {
-            $response['total_expenses'] = (float) $totalExpenses;
-            $response['net_profit'] = (float) $netProfit;
+            $response['total_cogs'] = $totalCOGS;
+            $response['gross_profit'] = $grossProfit;
+            $response['gross_margin'] = $grossMargin;
+            $response['total_expenses'] = $totalExpenses;
+            $response['net_profit'] = $netProfit;
             $response['profit_margin'] = $profitMargin;
+            $response['total_withdrawals'] = $totalWithdrawals;
+            $response['net_after_withdrawals'] = $netProfit - $totalWithdrawals;
+            $response['supplier_payments_in_period'] = $supplierPaymentsInPeriod;
+            $response['supplier_payables'] = $supplierPayables;
+            $response['cogs_growth'] = $cogsGrowth;
+            $response['gross_profit_growth'] = $grossProfitGrowth;
             $response['expenses_growth'] = $expensesGrowth;
             $response['profit_growth'] = $profitGrowth;
+            $response['previous_period']['total_cogs'] = $prevCOGS;
+            $response['previous_period']['total_expenses'] = $prevExpenses;
+            $response['previous_period']['net_profit'] = $prevNetProfit;
         }
 
         return response()->json($response);
     }
 
     /**
-     * الإيرادات حسب الفترة الزمنية
+     * الإيرادات والمصروفات والأرباح حسب الفترة الزمنية
      */
     public function revenueByPeriod(Request $request)
     {
-        $period = $request->input('period', 'monthly');
         $startDate = $request->input('start_date', Carbon::now()->subMonths(6)->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $requestedGranularity = $request->input('granularity');
+        $period = $requestedGranularity ?: $request->input('period', 'monthly');
+
+        $daysSpan = Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate)) + 1;
+
+        // إذا لم يُحدد تجميع صريح وكانت الفترة <= 45 يوماً نعرضها يومياً حتى لا يظهر الرسم بنقطة واحدة
+        if (!$requestedGranularity && $daysSpan <= 45 && in_array($period, ['monthly', 'weekly', 'custom'], true)) {
+            $period = 'daily';
+        }
 
         $revenues = Invoice::selectRaw(
                 $this->dateFormatExpr('invoice_date', $period) . " as period,\n" .
                 "SUM(total) as revenue,\n" .
+                "SUM(paid_amount) as collected,\n" .
                 "SUM(total_cost) as cogs,\n" .
                 "COUNT(*) as invoice_count"
             )
@@ -134,27 +222,43 @@ class FinancialReportController extends Controller
             ->get()
             ->keyBy('period');
 
+        if ($period === 'daily' && $daysSpan <= 62) {
+            $allPeriods = collect();
+            foreach (CarbonPeriod::create($startDate, $endDate) as $date) {
+                $allPeriods->push($date->format('Y-m-d'));
+            }
+        } else {
+            $allPeriods = $revenues->keys()->merge($expenses->keys())->unique()->sort();
+        }
+
         $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
-        $allPeriods = $revenues->keys()->merge($expenses->keys())->unique()->sort();
 
         $result = $allPeriods->map(function ($periodKey) use ($revenues, $expenses, $canViewCosts) {
             $revenue = $revenues->get($periodKey);
             $expense = $expenses->get($periodKey);
 
-            $revenueAmount = $revenue ? (float) $revenue->revenue : 0;
-            $cogsAmount = $revenue ? (float) $revenue->cogs : 0;
-            $expenseAmount = $expense ? (float) $expense->expenses : 0;
+            $revenueAmount = $revenue ? (float) $revenue->revenue : 0.0;
+            $collectedAmount = $revenue ? (float) $revenue->collected : 0.0;
+            $cogsAmount = $revenue ? (float) $revenue->cogs : 0.0;
+            $expenseAmount = $expense ? (float) $expense->expenses : 0.0;
+            $grossProfit = $revenueAmount - $cogsAmount;
+            $netProfit = $grossProfit - $expenseAmount;
 
             $item = [
                 'period' => $periodKey,
                 'date' => $periodKey,
                 'revenue' => $revenueAmount,
-                'invoice_count' => $revenue ? (int) $revenue->invoice_count : 0
+                'collected' => $collectedAmount,
+                'invoice_count' => $revenue ? (int) $revenue->invoice_count : 0,
             ];
 
             if ($canViewCosts) {
+                $item['cogs'] = $cogsAmount;
+                $item['gross_profit'] = $grossProfit;
                 $item['expenses'] = $expenseAmount;
-                $item['profit'] = $revenueAmount - $cogsAmount - $expenseAmount;
+                $item['profit'] = $netProfit;
+                $item['net_profit'] = $netProfit;
+                $item['margin'] = $revenueAmount > 0 ? round(($netProfit / $revenueAmount) * 100, 2) : 0.0;
             }
 
             return $item;
@@ -176,26 +280,29 @@ class FinancialReportController extends Controller
         }
 
         $data = Expense::select(
-                'expense_types.name as category',
-                'expense_types.id as category_id',
+                DB::raw("COALESCE(expense_types.name, 'غير مصنف') as category"),
+                DB::raw('COALESCE(expense_types.id, 0) as category_id'),
                 DB::raw('SUM(expenses.amount) as amount'),
                 DB::raw('COUNT(*) as count')
             )
-            ->join('expense_types', 'expenses.expense_type_id', '=', 'expense_types.id')
-            ->whereBetween('expense_date', [$startDate, $endDate])
+            ->leftJoin('expense_types', 'expenses.expense_type_id', '=', 'expense_types.id')
+            ->whereBetween('expenses.expense_date', [$startDate, $endDate])
             ->groupBy('expense_types.id', 'expense_types.name')
             ->orderByDesc('amount')
             ->get();
 
-        $total = $data->sum('amount');
+        $total = (float) $data->sum('amount');
 
         $result = $data->map(function ($item) use ($total) {
+            $amount = (float) $item->amount;
+            $count = (int) $item->count;
             return [
                 'category' => $item->category,
-                'category_id' => $item->category_id,
-                'amount' => (float) $item->amount,
-                'percentage' => $total > 0 ? round(($item->amount / $total) * 100, 2) : 0,
-                'count' => $item->count
+                'category_id' => (int) $item->category_id,
+                'amount' => $amount,
+                'percentage' => $total > 0 ? round(($amount / $total) * 100, 2) : 0.0,
+                'count' => $count,
+                'average' => $count > 0 ? round($amount / $count, 2) : 0.0,
             ];
         });
 
@@ -203,61 +310,50 @@ class FinancialReportController extends Controller
     }
 
     /**
-     * قائمة الدخل (الأرباح والخسائر)
+     * الأرباح والخسائر
      */
     public function profitLoss(Request $request)
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        // إجمالي الإيرادات (استبعاد الفواتير الملغاة)
-        $totalRevenue = Invoice::where('status', '!=', 'cancelled')
+        $totalRevenue = (float) Invoice::where('status', '!=', 'cancelled')
             ->whereBetween('invoice_date', [$startDate, $endDate])
             ->sum('total');
 
-        // تكلفة البضاعة المباعة
-        $costOfGoodsSold = InvoiceItem::join('invoices', 'invoice_items.invoice_id', '=', 'invoices.id')
-            ->where('invoices.is_archived', false)
-            ->where('invoices.is_proforma', false)
-            ->where('invoices.status', '!=', 'cancelled')
-            ->whereBetween('invoices.invoice_date', [$startDate, $endDate])
-            ->sum('invoice_items.total_cost');
+        $costOfGoodsSold = (float) Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
+            ->sum('total_cost');
 
-        // إجمالي الربح
         $grossProfit = $totalRevenue - $costOfGoodsSold;
 
-        // المصروفات التشغيلية
-        $operatingExpenses = Expense::whereBetween('expense_date', [$startDate, $endDate])
+        $operatingExpenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])
             ->sum('amount');
 
-        // صافي الربح
         $netProfit = $grossProfit - $operatingExpenses;
+        $grossMargin = $totalRevenue > 0 ? round(($grossProfit / $totalRevenue) * 100, 2) : 0.0;
+        $netMargin = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0.0;
 
-        // هوامش الربح
-        $grossMargin = $totalRevenue > 0 ? round(($grossProfit / $totalRevenue) * 100, 2) : 0;
-        $netMargin = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0;
-
-        // مقارنة مع الفترة السابقة
         [$prevStartDate, $prevEndDate] = $this->previousPeriodDates($startDate, $endDate);
 
-        $prevRevenue = Invoice::where('status', '!=', 'cancelled')
+        $prevRevenue = (float) Invoice::where('status', '!=', 'cancelled')
             ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
             ->sum('total');
-        $prevCOGS = Invoice::where('status', '!=', 'cancelled')
+        $prevCOGS = (float) Invoice::where('status', '!=', 'cancelled')
             ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
             ->sum('total_cost');
-        $prevExpenses = Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])
+        $prevExpenses = (float) Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])
             ->sum('amount');
         $prevNetProfit = $prevRevenue - $prevCOGS - $prevExpenses;
 
         $profitGrowth = $prevNetProfit != 0
             ? round((($netProfit - $prevNetProfit) / abs($prevNetProfit)) * 100, 2)
-            : 0;
+            : 0.0;
 
         if (!$request->user()->hasPermissionTo('invoices.view_costs')) {
             return response()->json([
                 'period' => ['start' => $startDate, 'end' => $endDate],
-                'total_revenue' => (float) $totalRevenue,
+                'total_revenue' => $totalRevenue,
                 'message' => 'تفاصيل الأرباح والتكاليف محجوبة'
             ]);
         }
@@ -267,135 +363,263 @@ class FinancialReportController extends Controller
                 'start' => $startDate,
                 'end' => $endDate
             ],
-            'total_revenue' => (float) $totalRevenue,
-            'cost_of_goods_sold' => (float) $costOfGoodsSold,
-            'gross_profit' => (float) $grossProfit,
+            'total_revenue' => $totalRevenue,
+            'cost_of_goods_sold' => $costOfGoodsSold,
+            'gross_profit' => $grossProfit,
             'gross_margin' => $grossMargin,
-            'operating_expenses' => (float) $operatingExpenses,
-            'net_profit' => (float) $netProfit,
+            'operating_expenses' => $operatingExpenses,
+            'net_profit' => $netProfit,
             'net_margin' => $netMargin,
-            'profit_growth' => $profitGrowth
+            'profit_growth' => $profitGrowth,
         ]);
     }
 
     /**
-     * قائمة الدخل (Income Statement)
+     * قائمة الدخل التفصيلية (Income Statement)
      */
     public function incomeStatement(Request $request)
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        // إجمالي الإيرادات (استبعاد الفواتير الملغاة)
-        $revenue = Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->sum('total');
+        $invoiceQuery = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate]);
 
-        // تكلفة المبيعات
-        $costOfSales = InvoiceItem::join('invoices', 'invoice_items.invoice_id', '=', 'invoices.id')
-            ->where('invoices.is_archived', false)
-            ->where('invoices.is_proforma', false)
-            ->where('invoices.status', '!=', 'cancelled')
-            ->whereBetween('invoices.invoice_date', [$startDate, $endDate])
-            ->sum('invoice_items.total_cost');
-
-        // إجمالي الربح
-        $grossProfit = $revenue - $costOfSales;
-
-        // المصروفات التشغيلية
-        $operatingExpenses = Expense::whereBetween('expense_date', [$startDate, $endDate])->sum('amount');
-
-        // الدخل التشغيلي
-        $operatingIncome = $grossProfit - $operatingExpenses;
-
-        // صافي الدخل (نفس الدخل التشغيلي في هذه الحالة البسيطة)
-        $netIncome = $operatingIncome;
+        $grossSales = (float) (clone $invoiceQuery)->sum('subtotal');
+        $discounts = (float) (clone $invoiceQuery)->sum('discount');
+        $revenue = (float) (clone $invoiceQuery)->sum('total');
+        $invoicesCount = (int) (clone $invoiceQuery)->count();
+        $collectedAmount = (float) (clone $invoiceQuery)->sum('paid_amount');
+        $uncollectedAmount = (float) (clone $invoiceQuery)->sum('remaining_amount');
 
         if (!$request->user()->hasPermissionTo('invoices.view_costs')) {
             return response()->json([
                 'period' => "{$startDate} - {$endDate}",
-                'revenue' => (float) $revenue,
-                'message' => 'تفاصيل قائمة الدخل محجوبة'
+                'revenue' => $revenue,
+                'revenue_details' => [
+                    'gross_sales' => $grossSales,
+                    'discounts' => $discounts,
+                    'net_revenue' => $revenue,
+                    'invoices_count' => $invoicesCount,
+                    'average_invoice' => $invoicesCount > 0 ? round($revenue / $invoicesCount, 2) : 0.0,
+                    'collected_amount' => $collectedAmount,
+                    'uncollected_amount' => $uncollectedAmount,
+                ],
+                'message' => 'تفاصيل قائمة الدخل محجوبة',
             ]);
         }
 
+        // تكلفة البضاعة المباعة (COGS) وتفاصيلها
+        $costOfSales = (float) (clone $invoiceQuery)->sum('total_cost');
+
+        $cogsByTypeRows = ItemCost::join('invoice_items', 'item_costs.invoice_item_id', '=', 'invoice_items.id')
+            ->join('invoices', 'invoice_items.invoice_id', '=', 'invoices.id')
+            ->where('invoices.is_archived', false)
+            ->where('invoices.is_proforma', false)
+            ->where('invoices.status', '!=', 'cancelled')
+            ->whereBetween('invoices.invoice_date', [$startDate, $endDate])
+            ->groupBy('item_costs.cost_type')
+            ->selectRaw("COALESCE(item_costs.cost_type, 'غير محدد') as cost_type, SUM(item_costs.amount) as amount, SUM(CASE WHEN item_costs.is_internal = 1 THEN item_costs.amount ELSE 0 END) as internal_amount, SUM(CASE WHEN item_costs.is_internal = 0 THEN item_costs.amount ELSE 0 END) as external_amount, COUNT(*) as count")
+            ->orderByDesc('amount')
+            ->get();
+
+        $cogsItemizedTotal = (float) $cogsByTypeRows->sum('amount');
+        $internalCosts = (float) $cogsByTypeRows->sum('internal_amount');
+        $externalCosts = (float) $cogsByTypeRows->sum('external_amount');
+
+        $cogsByType = $cogsByTypeRows->map(function ($row) use ($cogsItemizedTotal) {
+            $amt = (float) $row->amount;
+            return [
+                'cost_type' => $row->cost_type,
+                'amount' => $amt,
+                'internal_amount' => (float) $row->internal_amount,
+                'external_amount' => (float) $row->external_amount,
+                'count' => (int) $row->count,
+                'percentage' => $cogsItemizedTotal > 0 ? round(($amt / $cogsItemizedTotal) * 100, 2) : 0.0,
+            ];
+        })->values();
+
+        $grossProfit = $revenue - $costOfSales;
+        $grossMargin = $revenue > 0 ? round(($grossProfit / $revenue) * 100, 2) : 0.0;
+
+        // المصروفات التشغيلية مفصلة
+        $expenseRows = Expense::select(
+                DB::raw("COALESCE(expense_types.name, 'غير مصنف') as category"),
+                DB::raw('SUM(expenses.amount) as amount'),
+                DB::raw('COUNT(*) as count')
+            )
+            ->leftJoin('expense_types', 'expenses.expense_type_id', '=', 'expense_types.id')
+            ->whereBetween('expenses.expense_date', [$startDate, $endDate])
+            ->groupBy('expense_types.name')
+            ->orderByDesc('amount')
+            ->get();
+
+        $operatingExpenses = (float) $expenseRows->sum('amount');
+        $expensesByCategory = $expenseRows->map(function ($row) use ($operatingExpenses) {
+            $amt = (float) $row->amount;
+            return [
+                'category' => $row->category,
+                'amount' => $amt,
+                'count' => (int) $row->count,
+                'percentage' => $operatingExpenses > 0 ? round(($amt / $operatingExpenses) * 100, 2) : 0.0,
+            ];
+        })->values();
+
+        $operatingIncome = $grossProfit - $operatingExpenses;
+        $netIncome = $operatingIncome;
+        $netMargin = $revenue > 0 ? round(($netIncome / $revenue) * 100, 2) : 0.0;
+
+        // المسحوبات الشخصية
+        $withdrawalsTotal = (float) Withdrawal::whereBetween('withdrawal_date', [$startDate, $endDate])->sum('amount');
+        $withdrawalsCount = (int) Withdrawal::whereBetween('withdrawal_date', [$startDate, $endDate])->count();
+        $retainedNetIncome = $netIncome - $withdrawalsTotal;
+
+        // مقارنة بالفترة السابقة
+        [$prevStart, $prevEnd] = $this->previousPeriodDates($startDate, $endDate);
+        $prevRevenue = (float) Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStart, $prevEnd])->sum('total');
+        $prevCOGS = (float) Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStart, $prevEnd])->sum('total_cost');
+        $prevExpenses = (float) Expense::whereBetween('expense_date', [$prevStart, $prevEnd])->sum('amount');
+        $prevNetIncome = $prevRevenue - $prevCOGS - $prevExpenses;
+
         return response()->json([
             'period' => "{$startDate} - {$endDate}",
-            'revenue' => (float) $revenue,
-            'cost_of_sales' => (float) $costOfSales,
-            'gross_profit' => (float) $grossProfit,
-            'operating_expenses' => (float) $operatingExpenses,
-            'operating_income' => (float) $operatingIncome,
+            'period_range' => ['start' => $startDate, 'end' => $endDate],
+            'revenue' => $revenue,
+            'cost_of_sales' => $costOfSales,
+            'gross_profit' => $grossProfit,
+            'gross_margin' => $grossMargin,
+            'operating_expenses' => $operatingExpenses,
+            'operating_income' => $operatingIncome,
             'other_income' => 0.0,
             'other_expenses' => 0.0,
-            'net_income' => (float) $netIncome
+            'net_income' => $netIncome,
+            'net_margin' => $netMargin,
+            'revenue_details' => [
+                'gross_sales' => $grossSales,
+                'discounts' => $discounts,
+                'net_revenue' => $revenue,
+                'invoices_count' => $invoicesCount,
+                'average_invoice' => $invoicesCount > 0 ? round($revenue / $invoicesCount, 2) : 0.0,
+                'collected_amount' => $collectedAmount,
+                'uncollected_amount' => $uncollectedAmount,
+            ],
+            'cogs_details' => [
+                'total' => $costOfSales,
+                'internal_costs' => $internalCosts,
+                'external_costs' => $externalCosts,
+                'by_type' => $cogsByType,
+            ],
+            'expenses_details' => [
+                'total' => $operatingExpenses,
+                'by_category' => $expensesByCategory,
+            ],
+            'withdrawals' => [
+                'total' => $withdrawalsTotal,
+                'count' => $withdrawalsCount,
+            ],
+            'retained_net_income' => $retainedNetIncome,
+            'comparison' => [
+                'previous_start' => $prevStart,
+                'previous_end' => $prevEnd,
+                'previous_revenue' => $prevRevenue,
+                'previous_cogs' => $prevCOGS,
+                'previous_expenses' => $prevExpenses,
+                'previous_net_income' => $prevNetIncome,
+                'revenue_change' => $prevRevenue > 0 ? round((($revenue - $prevRevenue) / $prevRevenue) * 100, 2) : 0.0,
+                'expenses_change' => $prevExpenses > 0 ? round((($operatingExpenses - $prevExpenses) / $prevExpenses) * 100, 2) : 0.0,
+                'profit_change' => $prevNetIncome != 0 ? round((($netIncome - $prevNetIncome) / abs($prevNetIncome)) * 100, 2) : 0.0,
+            ],
         ]);
     }
 
     /**
-     * الميزانية العمومية (Balance Sheet)
+     * الميزانية العمومية (المركز المالي - Balance Sheet)
      */
     public function balanceSheet(Request $request)
     {
         $date = $request->input('date', Carbon::now()->format('Y-m-d'));
 
-        // الأصول المتداولة
+        // الأصول المتداولة: النقدية (درج + خزينة + بنك)
         $cashBalance = CashBalance::getBalance();
-        $cash = $cashBalance ? (float) $cashBalance->cash_balance + (float) $cashBalance->bank_balance : 0;
-        $receivables = Debt::where('is_paid', false)->sum('remaining_amount');
-        $inventoryValue = \App\Models\InventoryItem::selectRaw('SUM(current_quantity * COALESCE(unit_cost, 0)) as total')->value('total') ?? 0;
-        
-        $currentAssets = $cash + $receivables + $inventoryValue;
+        $drawer = (float) ($cashBalance->drawer_balance ?? 0);
+        $vault = (float) ($cashBalance->vault_balance ?? 0);
+        $bank = (float) ($cashBalance->bank_balance ?? 0);
+        $cashOnHand = $drawer + $vault;
+        $totalCash = $cashOnHand + $bank;
 
-        // الأصول الثابتة (يمكن إضافتها لاحقاً)
-        $fixedAssets = 0;
-        
+        // مستحقات العملاء من الفواتير + الديون الأخرى
+        $customerReceivables = (float) Invoice::where('status', '!=', 'cancelled')
+            ->sum('remaining_amount');
+        $otherReceivables = (float) Debt::where('is_paid', false)
+            ->sum('remaining_amount');
+        $totalReceivables = $customerReceivables + $otherReceivables;
+
+        // العُهد المفتوحة
+        $openCustodies = (float) Custody::where('status', 'open')
+            ->selectRaw('COALESCE(SUM(amount - spent_amount - returned_amount), 0) as total')
+            ->value('total');
+
+        // قيمة المخزون النشط
+        $inventoryValue = (float) (InventoryItem::where('is_active', true)
+            ->selectRaw('SUM(current_quantity * COALESCE(unit_cost, 0)) as total')
+            ->value('total') ?? 0);
+
+        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
+
+        $currentAssetsWithoutInventory = $totalCash + $totalReceivables + $openCustodies;
+        $currentAssets = $currentAssetsWithoutInventory + ($canViewCosts ? $inventoryValue : 0);
+        $fixedAssets = 0.0;
         $totalAssets = $currentAssets + $fixedAssets;
 
-        // المطلوبات (الديون المستحقة للموردين - التكاليف غير المدفوعة)
-        $payables = \App\Models\ItemCost::where('is_paid', false)->where('is_internal', false)->sum('amount') ?? 0;
-        $totalLiabilities = $payables;
+        // المطلوبات / الالتزامات (مستحقات الموردين النشطين)
+        $payables = (float) Supplier::where('is_active', true)->sum('total_debt');
+        $totalLiabilities = $canViewCosts ? $payables : 0.0;
 
         // حقوق الملكية
         $equity = $totalAssets - $totalLiabilities;
-
-        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
 
         $response = [
             'date' => $date,
             'assets' => [
                 'current' => [
-                    'cash' => (float) $cash,
-                    'receivables' => (float) $receivables,
+                    'drawer' => $drawer,
+                    'vault' => $vault,
+                    'cash_on_hand' => $cashOnHand,
+                    'bank' => $bank,
+                    'cash' => $totalCash,
+                    'customer_receivables' => $customerReceivables,
+                    'other_receivables' => $otherReceivables,
+                    'receivables' => $totalReceivables,
+                    'open_custodies' => $openCustodies,
+                    'total' => $currentAssets,
                 ],
                 'fixed' => [
                     'equipment' => 0.0,
                     'other' => 0.0,
-                    'total' => (float) $fixedAssets
+                    'total' => $fixedAssets,
                 ],
+                'total' => $totalAssets,
             ],
             'liabilities' => [
                 'current' => [
                     'debts' => 0.0,
+                    'total' => $totalLiabilities,
                 ],
+                'total' => $totalLiabilities,
             ],
+            'balance_check' => round($totalAssets, 2) === round($totalLiabilities + $equity, 2),
         ];
 
         if ($canViewCosts) {
-            $response['assets']['current']['inventory'] = (float) $inventoryValue;
-            $response['assets']['current']['total'] = (float) $currentAssets;
-            $response['assets']['total'] = (float) $totalAssets;
-            $response['liabilities']['current']['payables'] = (float) $payables;
-            $response['liabilities']['current']['total'] = (float) $totalLiabilities;
-            $response['liabilities']['total'] = (float) $totalLiabilities;
+            $response['assets']['current']['inventory'] = $inventoryValue;
+            $response['liabilities']['current']['payables'] = $payables;
             $response['equity'] = [
                 'capital' => 0.0,
-                'retained_earnings' => (float) $equity,
-                'total' => (float) $equity
+                'retained_earnings' => $equity,
+                'total' => $equity,
             ];
-        } else {
-            $response['assets']['current']['total'] = (float) ($cash + $receivables);
-            $response['assets']['total'] = (float) ($cash + $receivables);
         }
 
         return response()->json($response);
@@ -406,157 +630,246 @@ class FinancialReportController extends Controller
      */
     public function profitTrend(Request $request)
     {
-        $period = $request->input('period', 'monthly');
-        $startDate = $request->input('start_date', Carbon::now()->subMonths(12)->format('Y-m-d'));
-        $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
-
-        $revenues = Invoice::selectRaw(
-                $this->dateFormatExpr('invoice_date', $period) . " as period,
-                SUM(total) as revenue,
-                SUM(total_cost) as cogs"
-            )
-            ->where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->groupBy('period')
-            ->get()
-            ->keyBy('period');
-
-        $expenses = Expense::selectRaw(
-                $this->dateFormatExpr('expense_date', $period) . " as period,
-                SUM(amount) as expenses"
-            )
-            ->whereBetween('expense_date', [$startDate, $endDate])
-            ->groupBy('period')
-            ->get()
-            ->keyBy('period');
-
-        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
-        $allPeriods = $revenues->keys()->merge($expenses->keys())->unique()->sort();
-
-        $result = $allPeriods->map(function ($periodKey) use ($revenues, $expenses, $canViewCosts) {
-            $revenue = $revenues->get($periodKey);
-            $expense = $expenses->get($periodKey);
-
-            $revenueAmount = $revenue ? (float) $revenue->revenue : 0;
-            $cogsAmount = $revenue ? (float) $revenue->cogs : 0;
-            $expenseAmount = $expense ? (float) $expense->expenses : 0;
-            $profit = $revenueAmount - $cogsAmount - $expenseAmount;
-            $margin = $revenueAmount > 0 ? round(($profit / $revenueAmount) * 100, 2) : 0;
-
-            $item = [
-                'period' => $periodKey,
-                'revenue' => $revenueAmount,
-            ];
-
-            if ($canViewCosts) {
-                $item['expenses'] = $expenseAmount;
-                $item['profit'] = $profit;
-                $item['margin'] = $margin;
-            }
-
-            return $item;
-        })->values();
-
-        return response()->json($result);
+        return $this->revenueByPeriod($request);
     }
 
     /**
-     * مؤشرات الأداء المالي (KPIs)
+     * مؤشرات الأداء المالي والذمم والتحصيل التفصيلية (KPIs)
      */
     public function kpis(Request $request)
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $rangeStart = $startDate . ' 00:00:00';
+        $rangeEnd = $endDate . ' 23:59:59';
 
-        $totalRevenue = (float) Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->sum('total');
-        $totalPaid = (float) Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->sum('paid_amount');
-        $totalCOGS = (float) Invoice::where('status', '!=', 'cancelled')
-            ->whereBetween('invoice_date', [$startDate, $endDate])
-            ->sum('total_cost');
-        $totalExpenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])
-            ->sum('amount');
+        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
+
+        $invoiceQuery = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate]);
+
+        $totalRevenue = (float) (clone $invoiceQuery)->sum('total');
+        $totalPaid = (float) (clone $invoiceQuery)->sum('paid_amount');
+        $invoiceCount = (int) (clone $invoiceQuery)->count();
+        $totalCOGS = (float) (clone $invoiceQuery)->sum('total_cost');
+        $totalExpenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])->sum('amount');
 
         $grossProfit = $totalRevenue - $totalCOGS;
         $netProfit = $grossProfit - $totalExpenses;
-        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
 
-        return response()->json([
-            'collection_rate' => $totalRevenue > 0 ? round(($totalPaid / $totalRevenue) * 100, 2) : 0,
-            'gross_profit_margin' => $canViewCosts && $totalRevenue > 0 ? round(($grossProfit / $totalRevenue) * 100, 2) : 0,
-            'net_profit_margin' => $canViewCosts && $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0,
-            'operating_expense_ratio' => $canViewCosts && $totalRevenue > 0 ? round(($totalExpenses / $totalRevenue) * 100, 2) : 0,
-        ]);
+        // النسب المالية والسيولة
+        $cashBalance = CashBalance::getBalance();
+        $totalCash = (float) $cashBalance->cash_balance + (float) $cashBalance->bank_balance;
+        $customerReceivables = (float) Invoice::where('status', '!=', 'cancelled')->sum('remaining_amount');
+        $otherDebts = (float) Debt::where('is_paid', false)->sum('remaining_amount');
+        $inventoryValue = (float) (InventoryItem::where('is_active', true)
+            ->selectRaw('SUM(current_quantity * COALESCE(unit_cost, 0)) as total')
+            ->value('total') ?? 0);
+        $payables = (float) Supplier::where('is_active', true)->sum('total_debt');
+
+        $totalAssets = $totalCash + $customerReceivables + $otherDebts + ($canViewCosts ? $inventoryValue : 0);
+        $currentRatio = $payables > 0 ? round($totalAssets / $payables, 2) : 0.0;
+        $quickRatio = $payables > 0 ? round(($totalCash + $customerReceivables + $otherDebts) / $payables, 2) : 0.0;
+
+        // تفصيل التحصيل حسب وسيلة الدفع خلال الفترة
+        $collectionsByMethod = InvoicePayment::whereHas('invoice', function ($q) {
+                $q->where('status', '!=', 'cancelled');
+            })
+            ->whereBetween(DB::raw('COALESCE(payment_date, created_at)'), [$rangeStart, $rangeEnd])
+            ->selectRaw("COALESCE(payment_method, 'drawer') as method, SUM(amount) as amount, COUNT(*) as count")
+            ->groupBy('method')
+            ->get()
+            ->map(function ($row) {
+                $method = $row->method === 'cash' ? 'drawer' : $row->method;
+                return [
+                    'method' => $method,
+                    'label' => $this->paymentMethodLabel($method),
+                    'amount' => (float) $row->amount,
+                    'count' => (int) $row->count,
+                ];
+            })
+            ->groupBy('method')
+            ->map(function ($group) {
+                $first = $group->first();
+                return [
+                    'method' => $first['method'],
+                    'label' => $first['label'],
+                    'amount' => (float) $group->sum('amount'),
+                    'count' => (int) $group->sum('count'),
+                ];
+            })
+            ->values();
+
+        // تفصيل المصروفات حسب وسيلة الدفع
+        $expensesByMethod = Expense::whereBetween('expense_date', [$startDate, $endDate])
+            ->selectRaw("COALESCE(payment_method, 'drawer') as method, SUM(amount) as amount, COUNT(*) as count")
+            ->groupBy('method')
+            ->get()
+            ->map(function ($row) {
+                $method = $row->method === 'cash' ? 'drawer' : $row->method;
+                return [
+                    'method' => $method,
+                    'label' => $this->paymentMethodLabel($method),
+                    'amount' => (float) $row->amount,
+                    'count' => (int) $row->count,
+                ];
+            })
+            ->values();
+
+        // أكبر الفواتير غير المسددة (مستحقات العملاء)
+        $topUnpaidInvoices = Invoice::with('customer:id,name,phone')
+            ->where('status', '!=', 'cancelled')
+            ->where('remaining_amount', '>', 0)
+            ->orderByDesc('remaining_amount')
+            ->limit(15)
+            ->get(['id', 'invoice_number', 'customer_id', 'invoice_date', 'total', 'paid_amount', 'remaining_amount', 'status'])
+            ->map(fn($inv) => [
+                'id' => $inv->id,
+                'invoice_number' => $inv->invoice_number,
+                'customer_name' => $inv->customer->name ?? 'عميل غير محدد',
+                'invoice_date' => $inv->invoice_date?->format('Y-m-d'),
+                'total' => (float) $inv->total,
+                'paid_amount' => (float) $inv->paid_amount,
+                'remaining_amount' => (float) $inv->remaining_amount,
+                'status' => $inv->status,
+            ]);
+
+        // المسحوبات الشخصية في الفترة
+        $withdrawalsList = Withdrawal::whereBetween('withdrawal_date', [$startDate, $endDate])
+            ->orderByDesc('withdrawal_date')
+            ->limit(20)
+            ->get(['id', 'withdrawn_by', 'amount', 'payment_method', 'withdrawal_date', 'notes'])
+            ->map(fn($w) => [
+                'id' => $w->id,
+                'withdrawn_by' => $w->withdrawn_by,
+                'amount' => (float) $w->amount,
+                'payment_method' => $this->paymentMethodLabel($w->payment_method),
+                'withdrawal_date' => $w->withdrawal_date?->format('Y-m-d'),
+                'notes' => $w->notes,
+            ]);
+
+        // ملخص العُهد
+        $custodiesSummary = [
+            'open_count' => Custody::where('status', 'open')->count(),
+            'open_amount' => (float) Custody::where('status', 'open')->sum('amount'),
+            'settled_in_period_count' => Custody::where('status', 'settled')
+                ->whereBetween('settled_at', [$rangeStart, $rangeEnd])->count(),
+            'settled_in_period_spent' => (float) Custody::where('status', 'settled')
+                ->whereBetween('settled_at', [$rangeStart, $rangeEnd])->sum('spent_amount'),
+        ];
+
+        $response = [
+            'collection_rate' => $totalRevenue > 0 ? round(($totalPaid / $totalRevenue) * 100, 2) : 0.0,
+            'average_invoice_value' => $invoiceCount > 0 ? round($totalRevenue / $invoiceCount, 2) : 0.0,
+            'current_ratio' => $currentRatio,
+            'quick_ratio' => $quickRatio,
+            'collections_by_method' => $collectionsByMethod,
+            'top_unpaid_invoices' => $topUnpaidInvoices,
+            'custodies_summary' => $custodiesSummary,
+        ];
+
+        if ($canViewCosts) {
+            $response['gross_profit_margin'] = $totalRevenue > 0 ? round(($grossProfit / $totalRevenue) * 100, 2) : 0.0;
+            $response['net_profit_margin'] = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0.0;
+            $response['operating_expense_ratio'] = $totalRevenue > 0 ? round(($totalExpenses / $totalRevenue) * 100, 2) : 0.0;
+            $response['cogs_ratio'] = $totalRevenue > 0 ? round(($totalCOGS / $totalRevenue) * 100, 2) : 0.0;
+            $response['expenses_by_method'] = $expensesByMethod;
+            $response['withdrawals_list'] = $withdrawalsList;
+            $response['top_supplier_debts'] = Supplier::where('is_active', true)
+                ->where('total_debt', '>', 0)
+                ->orderByDesc('total_debt')
+                ->limit(15)
+                ->get(['id', 'name', 'type', 'phone', 'total_debt'])
+                ->map(fn($s) => [
+                    'id' => $s->id,
+                    'name' => $s->name,
+                    'type' => $s->type,
+                    'phone' => $s->phone,
+                    'total_debt' => (float) $s->total_debt,
+                ]);
+        }
+
+        return response()->json($response);
     }
 
     /**
-     * تصدير التقرير
+     * تصدير التقرير بصيغة CSV متوافقة مع Excel
      */
     public function export(Request $request, string $type, ?string $format = null)
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
-        $period = $request->input('period', 'monthly');
         $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
 
         $rows = [];
         if ($type === 'profit-loss' || $type === 'income-statement') {
-            $revenue = (float) Invoice::where('status', '!=', 'cancelled')
-                ->whereBetween('invoice_date', [$startDate, $endDate])->sum('total');
-            $cogs = (float) Invoice::where('status', '!=', 'cancelled')
-                ->whereBetween('invoice_date', [$startDate, $endDate])->sum('total_cost');
-            $expenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])->sum('amount');
-            $grossProfit = $revenue - $cogs;
-            $netProfit = $grossProfit - $expenses;
-
+            $statement = $this->incomeStatement($request)->getData(true);
             $headers = ['البند', 'المبلغ'];
-            $rows[] = ['إجمالي الإيرادات', $revenue];
+            $revDetails = $statement['revenue_details'] ?? [];
+            $rows[] = ['إجمالي المبيعات (قبل الخصم)', $revDetails['gross_sales'] ?? ($statement['revenue'] ?? 0)];
+            $rows[] = ['الخصومات', $revDetails['discounts'] ?? 0];
+            $rows[] = ['صافي الإيرادات', $statement['revenue'] ?? 0];
+            $rows[] = ['المحصّل من الفواتير', $revDetails['collected_amount'] ?? 0];
+            $rows[] = ['المتبقي على العملاء', $revDetails['uncollected_amount'] ?? 0];
+
             if ($canViewCosts) {
-                $rows[] = ['تكلفة البضاعة المباعة', $cogs];
-                $rows[] = ['إجمالي الربح', $grossProfit];
-                $rows[] = ['المصروفات التشغيلية', $expenses];
-                $rows[] = ['صافي الربح', $netProfit];
+                $rows[] = ['تكلفة المبيعات والإنتاج (COGS)', $statement['cost_of_sales'] ?? 0];
+                $rows[] = ['إجمالي الربح (Gross Profit)', $statement['gross_profit'] ?? 0];
+                $rows[] = ['--- المصروفات التشغيلية حسب الفئة ---', ''];
+                foreach (($statement['expenses_details']['by_category'] ?? []) as $exp) {
+                    $rows[] = [$exp['category'], $exp['amount']];
+                }
+                $rows[] = ['إجمالي المصروفات التشغيلية', $statement['operating_expenses'] ?? 0];
+                $rows[] = ['صافي الربح التشغيلي (Net Income)', $statement['net_income'] ?? 0];
+                $rows[] = ['المسحوبات الشخصية', $statement['withdrawals']['total'] ?? 0];
+                $rows[] = ['صافي الربح بعد المسحوبات', $statement['retained_net_income'] ?? 0];
+            }
+        } elseif ($type === 'balance-sheet') {
+            $bs = $this->balanceSheet($request)->getData(true);
+            $headers = ['القسم', 'البند', 'المبلغ'];
+            $cur = $bs['assets']['current'] ?? [];
+            $rows[] = ['الأصول المتداولة', 'درج المكتب', $cur['drawer'] ?? 0];
+            $rows[] = ['الأصول المتداولة', 'الخزينة الرئيسية', $cur['vault'] ?? 0];
+            $rows[] = ['الأصول المتداولة', 'حساب البنك', $cur['bank'] ?? 0];
+            $rows[] = ['الأصول المتداولة', 'مستحقات العملاء (الفواتير)', $cur['customer_receivables'] ?? 0];
+            $rows[] = ['الأصول المتداولة', 'ديون أخرى', $cur['other_receivables'] ?? 0];
+            $rows[] = ['الأصول المتداولة', 'العُهد المفتوحة', $cur['open_custodies'] ?? 0];
+            if ($canViewCosts) {
+                $rows[] = ['الأصول المتداولة', 'قيمة المخزون', $cur['inventory'] ?? 0];
+            }
+            $rows[] = ['الأصول', 'إجمالي الأصول', $bs['assets']['total'] ?? 0];
+            if ($canViewCosts) {
+                $rows[] = ['الالتزامات', 'مستحقات الموردين', $bs['liabilities']['current']['payables'] ?? 0];
+                $rows[] = ['الالتزامات', 'إجمالي الالتزامات', $bs['liabilities']['total'] ?? 0];
+                $rows[] = ['حقوق الملكية', 'صافي حقوق الملكية', $bs['equity']['total'] ?? 0];
             }
         } else {
-            $headers = ['الفترة', 'الإيرادات', 'عدد الفواتير', 'المصروفات', 'صافي الربح'];
-            $revenues = Invoice::selectRaw(
-                    $this->dateFormatExpr('invoice_date', $period) . " as period, SUM(total) as revenue, SUM(total_cost) as cogs, COUNT(*) as invoice_count"
-                )
-                ->where('status', '!=', 'cancelled')
-                ->whereBetween('invoice_date', [$startDate, $endDate])
-                ->groupBy('period')
-                ->orderBy('period')
-                ->get()
-                ->keyBy('period');
-
-            $expenses = Expense::selectRaw(
-                    $this->dateFormatExpr('expense_date', $period) . " as period, SUM(amount) as expenses"
-                )
-                ->whereBetween('expense_date', [$startDate, $endDate])
-                ->groupBy('period')
-                ->get()
-                ->keyBy('period');
-
-            $allPeriods = $revenues->keys()->merge($expenses->keys())->unique()->sort();
-            foreach ($allPeriods as $p) {
-                $rev = $revenues->get($p);
-                $exp = $expenses->get($p);
-                $revAmt = $rev ? (float) $rev->revenue : 0;
-                $cogsAmt = $rev ? (float) $rev->cogs : 0;
-                $expAmt = $exp ? (float) $exp->expenses : 0;
+            $headers = ['الفترة', 'الإيرادات', 'المحصّل', 'عدد الفواتير', 'تكلفة المبيعات', 'إجمالي الربح', 'المصروفات', 'صافي الربح'];
+            $periodData = $this->revenueByPeriod($request)->getData(true);
+            foreach ($periodData as $item) {
                 $rows[] = [
-                    $p,
-                    $revAmt,
-                    $rev ? (int) $rev->invoice_count : 0,
-                    $canViewCosts ? $expAmt : 0,
-                    $canViewCosts ? ($revAmt - $cogsAmt - $expAmt) : 0,
+                    $item['period'],
+                    $item['revenue'] ?? 0,
+                    $item['collected'] ?? 0,
+                    $item['invoice_count'] ?? 0,
+                    $canViewCosts ? ($item['cogs'] ?? 0) : 0,
+                    $canViewCosts ? ($item['gross_profit'] ?? 0) : 0,
+                    $canViewCosts ? ($item['expenses'] ?? 0) : 0,
+                    $canViewCosts ? ($item['net_profit'] ?? ($item['profit'] ?? 0)) : 0,
                 ];
             }
         }
 
         return $this->csvResponse("financial-{$type}-{$startDate}-to-{$endDate}", $headers, $rows);
+    }
+
+    private function paymentMethodLabel(?string $method): string
+    {
+        return match ($method) {
+            'drawer', 'cash' => 'درج المكتب',
+            'vault' => 'الخزينة الرئيسية',
+            'bank' => 'حساب البنك',
+            default => $method ?: 'غير محدد',
+        };
     }
 }

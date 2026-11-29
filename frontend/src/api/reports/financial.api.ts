@@ -24,7 +24,7 @@ export const financialApi = {
   /**
    * الحصول على الإيرادات حسب الفترة
    */
-  getRevenueByPeriod: (filters?: ReportFilters) =>
+  getRevenueByPeriod: (filters?: ReportFilters & { granularity?: string }) =>
     api.get<RevenueByPeriod[]>(`${BASE_URL}/revenue`, { params: filters }),
 
   /**
@@ -40,7 +40,7 @@ export const financialApi = {
     api.get<ProfitLossReport>(`${BASE_URL}/profit-loss`, { params: filters }),
 
   /**
-   * الحصول على قائمة الدخل
+   * الحصول على قائمة الدخل التفصيلية
    */
   getIncomeStatement: (filters?: ReportFilters) =>
     api.get<IncomeStatement>(`${BASE_URL}/income-statement`, { params: filters }),
@@ -52,7 +52,7 @@ export const financialApi = {
     api.get<BalanceSheet>(`${BASE_URL}/balance-sheet`, { params: { date } }),
 
   /**
-   * الحصول على مؤشرات الأداء المالي
+   * الحصول على مؤشرات الأداء المالي والذمم
    */
   getKPIs: (filters?: ReportFilters) =>
     api.get<FinancialKPIs>(`${BASE_URL}/kpis`, { params: filters }),
@@ -60,7 +60,11 @@ export const financialApi = {
   /**
    * تصدير التقرير المالي
    */
-  export: (type: 'summary' | 'profit-loss' | 'income-statement', format: 'pdf' | 'excel', filters?: ReportFilters) =>
+  export: (
+    type: 'summary' | 'profit-loss' | 'income-statement' | 'balance-sheet',
+    format: 'pdf' | 'excel',
+    filters?: ReportFilters
+  ) =>
     api.get(`${BASE_URL}/export/${type}`, {
       params: { format, ...filters },
       responseType: 'blob',

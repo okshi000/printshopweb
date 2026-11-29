@@ -2,18 +2,56 @@
 
 import type { TrendInfo, TimeSeriesData } from './common.types';
 
+// تفصيل الخزائن
+export interface CashBreakdown {
+  drawer: number;
+  vault: number;
+  bank: number;
+  total_cash_on_hand: number;
+  total: number;
+}
+
 // الملخص المالي
 export interface FinancialSummary {
   total_revenue: number;
+  subtotal_revenue?: number;
+  total_discounts?: number;
+  invoice_count?: number;
+  average_invoice?: number;
+  collected_from_invoices?: number;
+  uncollected_from_invoices?: number;
+  actual_cash_collected?: number;
+  collection_rate?: number;
+  total_cogs?: number;
+  gross_profit?: number;
+  gross_margin?: number;
   total_expenses?: number;
   net_profit?: number;
   profit_margin?: number;
+  total_withdrawals?: number;
+  net_after_withdrawals?: number;
+  supplier_payments_in_period?: number;
+  supplier_payables?: number;
+  customer_receivables?: number;
+  other_debts?: number;
   total_debts: number;
   total_cash: number;
+  cash_breakdown?: CashBreakdown;
+  open_custodies?: number;
   revenue_growth?: number;
+  cogs_growth?: number;
+  gross_profit_growth?: number;
   expenses_growth?: number;
   profit_growth?: number;
   period: string | { start: string; end: string };
+  previous_period?: {
+    start: string;
+    end: string;
+    total_revenue: number;
+    total_cogs?: number;
+    total_expenses?: number;
+    net_profit?: number;
+  };
 }
 
 // بطاقات الملخص المالي
@@ -38,9 +76,16 @@ export interface FinancialSummaryCards {
 
 // الإيرادات حسب الفترة
 export interface RevenueByPeriod extends TimeSeriesData {
+  period: string;
+  date: string;
   revenue: number;
-  expenses: number;
-  profit: number;
+  collected?: number;
+  cogs?: number;
+  gross_profit?: number;
+  expenses?: number;
+  profit?: number;
+  net_profit?: number;
+  margin?: number;
   invoice_count: number;
 }
 
@@ -76,60 +121,88 @@ export interface ExpenseTrend {
 
 // تقرير الأرباح والخسائر
 export interface ProfitLossReport {
-  period: string;
-  start_date: string;
-  end_date: string;
-  
-  // الإيرادات
-  revenue: {
-    total: number;
-    breakdown: {
-      sales: number;
-      services: number;
-      other: number;
-    };
-  };
-  
-  // تكلفة المبيعات
+  period: string | { start: string; end: string };
+  start_date?: string;
+  end_date?: string;
+  total_revenue?: number;
   cost_of_goods_sold: number;
-  
-  // الربح الإجمالي
   gross_profit: number;
   gross_margin: number;
-  
-  // المصروفات التشغيلية
-  operating_expenses: {
-    total: number;
-    breakdown: ExpenseBreakdown[];
-  };
-  
-  // صافي الربح التشغيلي
-  operating_profit: number;
-  operating_margin: number;
-  
-  // صافي الربح
+  operating_expenses: number | { total: number; breakdown: ExpenseBreakdown[] };
+  operating_profit?: number;
+  operating_margin?: number;
   net_profit: number;
   net_margin: number;
-  
-  // مقارنة بالفترة السابقة
-  comparison?: {
-    revenue_change: number;
-    profit_change: number;
-    expense_change: number;
-  };
+  profit_growth?: number;
+  message?: string;
 }
 
-// قائمة الدخل
+export interface CogsByTypeItem {
+  cost_type: string;
+  amount: number;
+  internal_amount: number;
+  external_amount: number;
+  count: number;
+  percentage: number;
+}
+
+export interface ExpenseCategoryItem {
+  category: string;
+  amount: number;
+  count: number;
+  percentage: number;
+}
+
+// قائمة الدخل التفصيلية
 export interface IncomeStatement {
   period: string;
+  period_range?: { start: string; end: string };
   revenue: number;
-  cost_of_sales: number;
-  gross_profit: number;
-  operating_expenses: number;
-  operating_income: number;
-  other_income: number;
-  other_expenses: number;
-  net_income: number;
+  cost_of_sales?: number;
+  gross_profit?: number;
+  gross_margin?: number;
+  operating_expenses?: number;
+  operating_income?: number;
+  other_income?: number;
+  other_expenses?: number;
+  net_income?: number;
+  net_margin?: number;
+  revenue_details?: {
+    gross_sales: number;
+    discounts: number;
+    net_revenue: number;
+    invoices_count: number;
+    average_invoice: number;
+    collected_amount: number;
+    uncollected_amount: number;
+  };
+  cogs_details?: {
+    total: number;
+    internal_costs: number;
+    external_costs: number;
+    by_type: CogsByTypeItem[];
+  };
+  expenses_details?: {
+    total: number;
+    by_category: ExpenseCategoryItem[];
+  };
+  withdrawals?: {
+    total: number;
+    count: number;
+  };
+  retained_net_income?: number;
+  comparison?: {
+    previous_start: string;
+    previous_end: string;
+    previous_revenue: number;
+    previous_cogs: number;
+    previous_expenses: number;
+    previous_net_income: number;
+    revenue_change: number;
+    expenses_change: number;
+    profit_change: number;
+  };
+  message?: string;
 }
 
 // الميزانية العمومية
@@ -137,9 +210,16 @@ export interface BalanceSheet {
   date: string;
   assets: {
     current: {
+      drawer?: number;
+      vault?: number;
+      cash_on_hand?: number;
+      bank?: number;
       cash: number;
+      customer_receivables?: number;
+      other_receivables?: number;
       receivables: number;
-      inventory: number;
+      open_custodies?: number;
+      inventory?: number;
       total: number;
     };
     fixed: {
@@ -151,27 +231,76 @@ export interface BalanceSheet {
   };
   liabilities: {
     current: {
-      payables: number;
+      payables?: number;
       debts: number;
       total: number;
     };
     total: number;
   };
-  equity: {
+  equity?: {
     capital: number;
     retained_earnings: number;
     total: number;
   };
+  balance_check?: boolean;
 }
 
-// مؤشرات الأداء المالي
+export interface PaymentMethodStat {
+  method: string;
+  label: string;
+  amount: number;
+  count: number;
+}
+
+export interface UnpaidInvoiceItem {
+  id: number;
+  invoice_number: string;
+  customer_name: string;
+  invoice_date: string;
+  total: number;
+  paid_amount: number;
+  remaining_amount: number;
+  status: string;
+}
+
+export interface SupplierDebtItem {
+  id: number;
+  name: string;
+  type?: string;
+  phone?: string;
+  total_debt: number;
+}
+
+export interface WithdrawalReportItem {
+  id: number;
+  withdrawn_by: string;
+  amount: number;
+  payment_method: string;
+  withdrawal_date: string;
+  notes?: string;
+}
+
+// مؤشرات الأداء المالي والذمم
 export interface FinancialKPIs {
-  profit_margin: number;
-  return_on_assets: number;
+  collection_rate: number;
+  average_invoice_value: number;
   current_ratio: number;
-  debt_ratio: number;
-  revenue_growth: number;
-  expense_ratio: number;
+  quick_ratio: number;
+  gross_profit_margin?: number;
+  net_profit_margin?: number;
+  operating_expense_ratio?: number;
+  cogs_ratio?: number;
+  collections_by_method: PaymentMethodStat[];
+  expenses_by_method?: PaymentMethodStat[];
+  top_unpaid_invoices: UnpaidInvoiceItem[];
+  top_supplier_debts?: SupplierDebtItem[];
+  withdrawals_list?: WithdrawalReportItem[];
+  custodies_summary: {
+    open_count: number;
+    open_amount: number;
+    settled_in_period_count: number;
+    settled_in_period_spent: number;
+  };
 }
 
 // بيانات الرسم البياني المالي
