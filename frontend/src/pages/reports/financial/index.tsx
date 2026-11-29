@@ -153,33 +153,33 @@ export const FinancialReportsPage: React.FC = () => {
                 value={formatCurrency(summary?.total_revenue || 0)}
                 icon={<DollarSign className="h-6 w-6" />}
                 gradient="bg-gradient-to-br from-emerald-500 to-teal-600"
-                trend={{
-                  value: 12.5,
-                  direction: 'up',
+                trend={summary?.revenue_growth !== undefined ? {
+                  value: Math.abs(summary.revenue_growth),
+                  direction: summary.revenue_growth >= 0 ? 'up' : 'down',
                   label: 'مقارنة بالفترة السابقة',
-                }}
+                } : undefined}
               />
               <StatsCard
                 title="إجمالي المصروفات"
                 value={formatCurrency(summary?.total_expenses || 0)}
                 icon={<TrendingDown className="h-6 w-6" />}
                 gradient="bg-gradient-to-br from-red-500 to-rose-600"
-                trend={{
-                  value: 5.2,
-                  direction: 'down',
+                trend={summary?.expenses_growth !== undefined ? {
+                  value: Math.abs(summary.expenses_growth),
+                  direction: summary.expenses_growth >= 0 ? 'up' : 'down',
                   label: 'مقارنة بالفترة السابقة',
-                }}
+                } : undefined}
               />
               <StatsCard
                 title="صافي الربح"
                 value={formatCurrency(summary?.net_profit || 0)}
                 icon={<TrendingUp className="h-6 w-6" />}
                 gradient="bg-gradient-to-br from-purple-500 to-pink-600"
-                trend={{
-                  value: 18.3,
-                  direction: 'up',
+                trend={summary?.profit_growth !== undefined ? {
+                  value: Math.abs(summary.profit_growth),
+                  direction: summary.profit_growth >= 0 ? 'up' : 'down',
                   label: 'مقارنة بالفترة السابقة',
-                }}
+                } : undefined}
               />
               <StatsCard
                 title="الرصيد النقدي"
@@ -280,14 +280,14 @@ export const FinancialReportsPage: React.FC = () => {
                       <div className="bg-gradient-to-br from-amber-50 to-orange-50 dark:from-amber-950 dark:to-orange-950 p-4 rounded-lg">
                         <p className="text-sm text-muted-foreground">متوسط الإيراد اليومي</p>
                         <p className="text-2xl font-bold text-amber-600">
-                          {formatCurrency((summary?.total_revenue || 0) / 30)}
+                          {formatCurrency((summary?.total_revenue || 0) / Math.max(1, Math.ceil((dateRange.to.getTime() - dateRange.from.getTime()) / (1000 * 60 * 60 * 24)) + 1))}
                         </p>
                       </div>
                       <div className="bg-gradient-to-br from-purple-50 to-pink-50 dark:from-purple-950 dark:to-pink-950 p-4 rounded-lg">
                         <p className="text-sm text-muted-foreground">نسبة المصروفات</p>
                         <p className="text-2xl font-bold text-purple-600">
                           {summary?.total_revenue ? 
-                            ((summary.total_expenses / summary.total_revenue) * 100).toFixed(1) : 0}%
+                            (((summary.total_expenses || 0) / summary.total_revenue) * 100).toFixed(1) : 0}%
                         </p>
                       </div>
                     </div>

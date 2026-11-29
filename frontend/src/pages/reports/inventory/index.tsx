@@ -185,10 +185,10 @@ export const InventoryReportsPage: React.FC = () => {
   // أعمدة جدول المخزون المنخفض
   const lowStockColumns = [
     { key: 'item_name', title: 'الصنف' },
+    { key: 'unit', title: 'الوحدة' },
     { key: 'current_quantity', title: 'الكمية الحالية' },
     { key: 'reorder_level', title: 'مستوى إعادة الطلب' },
     { key: 'shortage', title: 'النقص' },
-    { key: 'supplier_name', title: 'المورد' },
   ];
 
   return (

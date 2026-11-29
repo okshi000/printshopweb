@@ -16,6 +16,8 @@ use Carbon\Carbon;
  */
 class InventoryReportController extends Controller
 {
+    use ReportHelperTrait;
+
     /**
      * ملخص المخزون
      */
@@ -69,7 +71,7 @@ class InventoryReportController extends Controller
             DB::raw('inventory_items.current_quantity * COALESCE(inventory_items.unit_cost, 0) as total_value'),
             'inventory_items.minimum_quantity',
             'inventory_items.updated_at as last_restock_date'
-        );
+        )->where('inventory_items.is_active', true);
 
         // البحث
         if ($search) {
@@ -82,17 +84,27 @@ class InventoryReportController extends Controller
 
         // تحديد حالة كل صنف
         $result = $data->map(function ($item) {
+            $qty = (float) $item->current_quantity;
+            $minQty = (float) ($item->minimum_quantity ?? 10);
             $status = 'in_stock';
-            if ($item->current_quantity == 0) {
+            if ($qty <= 0) {
                 $status = 'out_of_stock';
-            } elseif ($item->current_quantity <= ($item->minimum_quantity ?? 10)) {
+            } elseif ($qty <= $minQty) {
                 $status = 'low_stock';
             }
-            
-            return array_merge($item->toArray(), [
+
+            return [
+                'item_id' => (int) $item->item_id,
+                'item_name' => $item->item_name,
+                'unit' => $item->unit,
+                'current_quantity' => $qty,
+                'unit_cost' => (float) ($item->unit_cost ?? 0),
+                'total_value' => round((float) $item->total_value, 2),
+                'minimum_quantity' => $minQty,
+                'last_restock_date' => $item->last_restock_date,
                 'status' => $status,
-                'reorder_level' => $item->minimum_quantity ?? 10
-            ]);
+                'reorder_level' => $minQty,
+            ];
         });
 
         // تصفية حسب الحالة
@@ -139,7 +151,20 @@ class InventoryReportController extends Controller
 
         $data = $query->orderBy('movement_date', 'desc')
             ->limit($limit)
-            ->get();
+            ->get()
+            ->map(function ($item) {
+                return [
+                    'id' => (int) $item->id,
+                    'date' => $item->date,
+                    'created_at' => $item->date,
+                    'item_name' => $item->item_name,
+                    'movement_type' => $item->movement_type,
+                    'quantity' => (float) $item->quantity,
+                    'cost_per_unit' => (float) ($item->cost_per_unit ?? 0),
+                    'total_cost' => round((float) ($item->total_cost ?? 0), 2),
+                    'reference' => $item->reference,
+                ];
+            });
 
         return response()->json($data);
     }
@@ -166,6 +191,7 @@ class InventoryReportController extends Controller
             [
                 'category_id' => 1,
                 'category' => 'جميع الأصناف',
+                'category_name' => 'جميع الأصناف',
                 'item_count' => $totalItems,
                 'total_quantity' => (float) $totalQuantity,
                 'total_value' => round((float) $totalValue, 2),
@@ -192,20 +218,27 @@ class InventoryReportController extends Controller
             'inventory_items.unit_cost',
             'inventory_items.unit as unit'
         )
-        ->where(function ($query) use ($threshold) {
-            $query->whereRaw('inventory_items.current_quantity <= COALESCE(inventory_items.minimum_quantity, ?)', [$threshold])
-                  ->where('inventory_items.current_quantity', '>', 0);
+        ->where('inventory_items.is_active', true)
+        ->where(function ($outer) use ($threshold) {
+            $outer->whereRaw('inventory_items.current_quantity <= COALESCE(inventory_items.minimum_quantity, ?)', [$threshold])
+                  ->orWhere('inventory_items.current_quantity', '<=', 0);
         })
-        ->orWhere('inventory_items.current_quantity', 0)
         ->orderBy('inventory_items.current_quantity')
         ->get()
         ->map(function ($item) {
-            $minQty = $item->minimum_quantity ?? 10;
-            return array_merge($item->toArray(), [
-                'status' => $item->current_quantity == 0 ? 'out_of_stock' : 'low_stock',
-                'shortage' => max(0, $minQty - $item->current_quantity),
-                'reorder_level' => $minQty
-            ]);
+            $qty = (float) $item->current_quantity;
+            $minQty = (float) ($item->minimum_quantity ?? 10);
+            return [
+                'item_id' => (int) $item->item_id,
+                'item_name' => $item->item_name,
+                'current_quantity' => $qty,
+                'minimum_quantity' => $minQty,
+                'unit_cost' => (float) ($item->unit_cost ?? 0),
+                'unit' => $item->unit,
+                'status' => $qty <= 0 ? 'out_of_stock' : 'low_stock',
+                'shortage' => max(0, $minQty - $qty),
+                'reorder_level' => $minQty,
+            ];
         });
 
         return response()->json($data);
@@ -262,8 +295,26 @@ class InventoryReportController extends Controller
     /**
      * تصدير التقرير
      */
-    public function export(Request $request, string $type, string $format)
+    public function export(Request $request, string $type, ?string $format = null)
     {
-        return response()->json(['message' => 'Export functionality coming soon']);
+        $date = Carbon::now()->format('Y-m-d');
+
+        if ($type === 'movements') {
+            $data = $this->movements($request)->getData(true);
+            $headers = ['التاريخ', 'الصنف', 'النوع', 'الكمية', 'التكلفة الإجمالية', 'ملاحظات'];
+            $rows = array_map(fn($r) => [
+                $r['date'], $r['item_name'], $r['movement_type'],
+                $r['quantity'], $r['total_cost'], $r['reference'] ?? '',
+            ], $data);
+        } else {
+            $data = $this->details($request)->getData(true);
+            $headers = ['الصنف', 'الوحدة', 'الكمية الحالية', 'تكلفة الوحدة', 'القيمة الإجمالية', 'الحالة'];
+            $rows = array_map(fn($r) => [
+                $r['item_name'], $r['unit'], $r['current_quantity'],
+                $r['unit_cost'], $r['total_value'], $r['status'],
+            ], $data);
+        }
+
+        return $this->csvResponse("inventory-{$type}-{$date}", $headers, $rows);
     }
 }

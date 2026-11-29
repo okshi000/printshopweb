@@ -18,6 +18,8 @@ use Carbon\Carbon;
  */
 class CustomerReportController extends Controller
 {
+    use ReportHelperTrait;
+
     /**
      * ملخص العملاء
      */
@@ -27,18 +29,20 @@ class CustomerReportController extends Controller
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
         $totalCustomers = Customer::count();
-        
+
         // العملاء النشطين (لديهم فواتير في الفترة)
-        $activeCustomers = Invoice::whereBetween('invoice_date', [$startDate, $endDate])
+        $activeCustomers = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
             ->distinct('customer_id')
             ->count('customer_id');
 
         // العملاء الجدد في الفترة
-        $newCustomers = Customer::whereBetween('created_at', [$startDate, $endDate])
+        $newCustomers = Customer::whereBetween('created_at', [$startDate . ' 00:00:00', $endDate . ' 23:59:59'])
             ->count();
 
         // إجمالي إيرادات العملاء
-        $totalRevenue = Invoice::whereBetween('invoice_date', [$startDate, $endDate])
+        $totalRevenue = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
             ->sum('total');
 
         // متوسط قيمة العميل
@@ -46,16 +50,17 @@ class CustomerReportController extends Controller
 
         // العملاء المدينين
         $customersWithDebt = Debt::where('is_paid', false)
+            ->whereNotNull('customer_id')
             ->distinct('customer_id')
             ->count('customer_id');
 
         return response()->json([
-            'total_customers' => $totalCustomers,
-            'active_customers' => $activeCustomers,
-            'new_customers' => $newCustomers,
+            'total_customers' => (int) $totalCustomers,
+            'active_customers' => (int) $activeCustomers,
+            'new_customers' => (int) $newCustomers,
             'total_revenue' => round((float) $totalRevenue, 2),
             'average_customer_value' => round((float) $averageCustomerValue, 2),
-            'customers_with_debt' => $customersWithDebt
+            'customers_with_debt' => (int) $customersWithDebt
         ]);
     }
 
@@ -67,43 +72,59 @@ class CustomerReportController extends Controller
         try {
             $startDate = $request->input('start_date', Carbon::now()->startOfYear()->format('Y-m-d'));
             $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
-            $limit = $request->input('limit', 100);
+            $limit = (int) $request->input('limit', 100);
 
-        $data = Customer::select(
-                'customers.id as customer_id',
-                'customers.name as customer_name',
-                'customers.phone as customer_phone',
-                'customers.created_at as customer_since'
-            )
-            ->get()
-            ->map(function ($customer) use ($startDate, $endDate) {
-                // فواتير العميل
-                $invoices = Invoice::where('customer_id', $customer->customer_id)
-                    ->whereBetween('invoice_date', [$startDate, $endDate]);
-                
-                $totalPurchases = $invoices->sum('total');
-                $totalPaid = $invoices->sum('paid_amount');
-                $invoiceCount = $invoices->count();
-                $lastPurchase = $invoices->max('invoice_date');
+            $invoiceStats = Invoice::select(
+                    'customer_id',
+                    DB::raw('SUM(total) as total_purchases'),
+                    DB::raw('SUM(paid_amount) as total_paid'),
+                    DB::raw('COUNT(*) as invoice_count'),
+                    DB::raw('MAX(invoice_date) as last_purchase_date')
+                )
+                ->where('status', '!=', 'cancelled')
+                ->whereBetween('invoice_date', [$startDate, $endDate])
+                ->groupBy('customer_id')
+                ->get()
+                ->keyBy('customer_id');
 
-                // الديون
-                $totalDebt = Debt::where('customer_id', $customer->customer_id)
-                    ->where('is_paid', false)
-                    ->sum('remaining_amount');
+            $debtStats = Debt::select(
+                    'customer_id',
+                    DB::raw('SUM(remaining_amount) as total_debt')
+                )
+                ->where('is_paid', false)
+                ->whereNotNull('customer_id')
+                ->groupBy('customer_id')
+                ->get()
+                ->keyBy('customer_id');
 
-                return array_merge($customer->toArray(), [
-                    'total_purchases' => (float) $totalPurchases,
-                    'total_paid' => (float) $totalPaid,
-                    'total_debt' => (float) $totalDebt,
-                    'invoice_count' => $invoiceCount,
-                    'last_purchase_date' => $lastPurchase
-                ]);
-            })
-            ->sortByDesc('total_purchases')
-            ->take($limit)
-            ->values();
+            $data = Customer::select(
+                    'customers.id as customer_id',
+                    'customers.name as customer_name',
+                    'customers.phone as customer_phone',
+                    'customers.created_at as customer_since'
+                )
+                ->get()
+                ->map(function ($customer) use ($invoiceStats, $debtStats) {
+                    $inv = $invoiceStats->get($customer->customer_id);
+                    $debt = $debtStats->get($customer->customer_id);
 
-        return response()->json($data);
+                    return [
+                        'customer_id' => (int) $customer->customer_id,
+                        'customer_name' => $customer->customer_name,
+                        'customer_phone' => $customer->customer_phone,
+                        'customer_since' => $customer->customer_since,
+                        'total_purchases' => $inv ? (float) $inv->total_purchases : 0.0,
+                        'total_paid' => $inv ? (float) $inv->total_paid : 0.0,
+                        'total_debt' => $debt ? (float) $debt->total_debt : 0.0,
+                        'invoice_count' => $inv ? (int) $inv->invoice_count : 0,
+                        'last_purchase_date' => $inv ? $inv->last_purchase_date : null,
+                    ];
+                })
+                ->sortByDesc('total_purchases')
+                ->take($limit)
+                ->values();
+
+            return response()->json($data);
         } catch (\Exception $e) {
             return response()->json(['error' => $e->getMessage()], 500);
         }
@@ -164,11 +185,11 @@ class CustomerReportController extends Controller
             $data = Debt::select(
                     'debts.customer_id',
                     DB::raw('SUM(debts.amount) as total_debt'),
-                    DB::raw('SUM(debts.paid_amount) as paid_amount'),
+                    DB::raw('SUM(debts.amount - debts.remaining_amount) as paid_amount'),
                     DB::raw('SUM(debts.remaining_amount) as remaining_amount'),
                     DB::raw('COUNT(debts.id) as debt_count'),
                     DB::raw('MAX(debts.debt_date) as last_debt_date'),
-                    DB::raw('MAX(DATEDIFF(NOW(), debts.due_date)) as days_overdue')
+                    DB::raw('MAX(COALESCE(DATEDIFF(NOW(), debts.due_date), 0)) as days_overdue')
                 )
                 ->with('customer:id,name,phone')
                 ->where('debts.is_paid', false)
@@ -179,7 +200,7 @@ class CustomerReportController extends Controller
                 ->get();
 
             $result = $data->map(function ($item) {
-                $daysOverdue = max(0, $item->days_overdue ?? 0);
+                $daysOverdue = max(0, (int) ($item->days_overdue ?? 0));
                 $status = 'current';
                 if ($daysOverdue > 90) {
                     $status = 'critical';
@@ -286,8 +307,26 @@ class CustomerReportController extends Controller
     /**
      * تصدير التقرير
      */
-    public function export(Request $request, string $type, string $format)
+    public function export(Request $request, string $type, ?string $format = null)
     {
-        return response()->json(['message' => 'Export functionality coming soon']);
+        $date = Carbon::now()->format('Y-m-d');
+
+        if ($type === 'by-customer' || $type === 'debts') {
+            $data = $this->debtByCustomer($request)->getData(true);
+            $headers = ['العميل', 'الهاتف', 'إجمالي الدين', 'المدفوع', 'المتبقي', 'أيام التأخير', 'الحالة'];
+            $rows = array_map(fn($r) => [
+                $r['customer_name'], $r['customer_phone'], $r['total_debt'],
+                $r['paid_amount'], $r['remaining_amount'], $r['days_overdue'], $r['status'],
+            ], $data);
+        } else {
+            $data = $this->report($request)->getData(true);
+            $headers = ['العميل', 'الهاتف', 'إجمالي المشتريات', 'المدفوع', 'الدين المتبقي', 'عدد الفواتير'];
+            $rows = array_map(fn($r) => [
+                $r['customer_name'], $r['customer_phone'], $r['total_purchases'],
+                $r['total_paid'], $r['total_debt'], $r['invoice_count'],
+            ], $data);
+        }
+
+        return $this->csvResponse("customers-{$type}-{$date}", $headers, $rows);
     }
 }

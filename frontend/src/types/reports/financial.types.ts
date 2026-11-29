@@ -5,12 +5,15 @@ import type { TrendInfo, TimeSeriesData } from './common.types';
 // الملخص المالي
 export interface FinancialSummary {
   total_revenue: number;
-  total_expenses: number;
-  net_profit: number;
-  profit_margin: number;
+  total_expenses?: number;
+  net_profit?: number;
+  profit_margin?: number;
   total_debts: number;
   total_cash: number;
-  period: string;
+  revenue_growth?: number;
+  expenses_growth?: number;
+  profit_growth?: number;
+  period: string | { start: string; end: string };
 }
 
 // بطاقات الملخص المالي

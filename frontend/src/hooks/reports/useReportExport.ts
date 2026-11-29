@@ -126,7 +126,8 @@ export function useReportExport(options: UseReportExportOptions = {}): UseReport
       const response = await exportFn(exportFormat as 'pdf' | 'excel', filters);
       const blob = response instanceof Blob ? response : new Blob([response as BlobPart]);
       const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm');
-      const fullFilename = `${filename}_${timestamp}${getFileExtension(exportFormat)}`;
+      const actualFormat = blob.type.includes('csv') ? 'csv' : exportFormat;
+      const fullFilename = `${filename}_${timestamp}${getFileExtension(actualFormat)}`;
       downloadBlob(blob, fullFilename);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'فشل تصدير التقرير';
@@ -138,12 +139,12 @@ export function useReportExport(options: UseReportExportOptions = {}): UseReport
   }, [defaultFormat, defaultFilename]);
 
   const exportToPdf = useCallback(async (
-    exportFn: (format: 'pdf' | 'excel', filters?: ReportFilters) => Promise<Blob>,
-    filename?: string,
-    filters?: ReportFilters
+    _exportFn: (format: 'pdf' | 'excel', filters?: ReportFilters) => Promise<Blob>,
+    _filename?: string,
+    _filters?: ReportFilters
   ) => {
-    await exportReport(exportFn, { format: 'pdf', filename }, filters);
-  }, [exportReport]);
+    window.print();
+  }, []);
 
   const exportToExcel = useCallback(async (
     exportFn: (format: 'pdf' | 'excel', filters?: ReportFilters) => Promise<Blob>,

@@ -44,7 +44,7 @@ export const ReportsOverview: React.FC = () => {
   const navigate = useNavigate();
 
   // جلب ملخص سريع للبيانات
-  const { data: financialSummary, isLoading: financialLoading } = useQuery({
+  const { data: financialSummary, isLoading: financialLoading, refetch: refetchFinancial } = useQuery({
     queryKey: ['quick-financial-summary'],
     queryFn: async () => {
       const res = await financialApi.getSummary({});
@@ -52,7 +52,7 @@ export const ReportsOverview: React.FC = () => {
     },
   });
 
-  const { data: salesSummary, isLoading: salesLoading } = useQuery({
+  const { data: salesSummary, isLoading: salesLoading, refetch: refetchSales } = useQuery({
     queryKey: ['quick-sales-summary'],
     queryFn: async () => {
       const res = await salesApi.getSummary({});
@@ -60,13 +60,19 @@ export const ReportsOverview: React.FC = () => {
     },
   });
 
-  const { data: inventorySummary, isLoading: inventoryLoading } = useQuery({
+  const { data: inventorySummary, isLoading: inventoryLoading, refetch: refetchInventory } = useQuery({
     queryKey: ['quick-inventory-summary'],
     queryFn: async () => {
       const res = await inventoryReportApi.getSummary({});
       return res.data;
     },
   });
+
+  const handleRefreshAll = () => {
+    refetchFinancial();
+    refetchSales();
+    refetchInventory();
+  };
 
   const isLoading = financialLoading || salesLoading || inventoryLoading;
 
@@ -181,12 +187,12 @@ export const ReportsOverview: React.FC = () => {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="icon">
+          <Button variant="outline" size="icon" onClick={handleRefreshAll} title="تحديث">
             <RefreshCw className="h-4 w-4" />
           </Button>
-          <Button className="gap-2">
+          <Button className="gap-2" onClick={() => window.print()}>
             <Download className="h-4 w-4" />
-            تصدير الكل
+            طباعة / تصدير
           </Button>
         </div>
       </motion.div>

@@ -122,9 +122,11 @@ export const CustomersReportsPage: React.FC = () => {
   }));
 
   // نسبة التحصيل
-  const collectionRate = debtSummary?.total_debts 
-    ? ((debtSummary.total_repaid / (debtSummary.total_debts + debtSummary.total_repaid)) * 100)
-    : 0;
+  const collectionRate = debtSummary?.collection_rate ?? (
+    debtSummary?.total_debts
+      ? (debtSummary.total_repaid / debtSummary.total_debts) * 100
+      : 0
+  );
 
   // أعمدة جدول العملاء
   const customerColumns = [

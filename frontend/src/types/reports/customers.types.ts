@@ -56,9 +56,11 @@ export interface DebtSummary {
   total_repaid: number;
   total_pending: number;
   debtor_count: number;
-  average_debt: number;
+  average_debt?: number;
+  average_debt_age?: number;
   overdue_amount: number;
   overdue_count: number;
+  collection_rate?: number;
 }
 
 // بطاقات ملخص الديون

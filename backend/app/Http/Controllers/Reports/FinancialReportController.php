@@ -20,6 +20,8 @@ use Carbon\Carbon;
  */
 class FinancialReportController extends Controller
 {
+    use ReportHelperTrait;
+
     /**
      * ملخص مالي شامل
      */
@@ -28,8 +30,9 @@ class FinancialReportController extends Controller
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        // إجمالي الإيرادات
-        $totalRevenue = Invoice::whereBetween('invoice_date', [$startDate, $endDate])
+        // إجمالي الإيرادات (استبعاد الفواتير الملغاة)
+        $totalRevenue = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
             ->sum('total');
 
         // إجمالي المصروفات
@@ -37,7 +40,8 @@ class FinancialReportController extends Controller
             ->sum('amount');
 
         // صافي الربح (الإيرادات - تكلفة البضاعة المباعة - المصروفات التشغيلية)
-        $totalCOGS = Invoice::whereBetween('invoice_date', [$startDate, $endDate])
+        $totalCOGS = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
             ->sum('total_cost');
         $netProfit = $totalRevenue - $totalCOGS - $totalExpenses;
 
@@ -46,22 +50,33 @@ class FinancialReportController extends Controller
             ->sum('remaining_amount');
 
         // الرصيد النقدي
-        $cashBalance = CashBalance::first();
-        $totalCash = $cashBalance ? $cashBalance->cash_balance + $cashBalance->bank_balance : 0;
+        $cashBalance = CashBalance::getBalance();
+        $totalCash = $cashBalance ? (float) $cashBalance->cash_balance + (float) $cashBalance->bank_balance : 0;
 
         // حساب هامش الربح
         $profitMargin = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0;
 
         // مقارنة مع الفترة السابقة
-        $periodLength = Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate));
-        $prevStartDate = Carbon::parse($startDate)->subDays($periodLength)->format('Y-m-d');
-        $prevEndDate = Carbon::parse($startDate)->subDay()->format('Y-m-d');
+        [$prevStartDate, $prevEndDate] = $this->previousPeriodDates($startDate, $endDate);
 
-        $prevRevenue = Invoice::whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
+        $prevRevenue = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
             ->sum('total');
-        
-        $revenueGrowth = $prevRevenue > 0 
-            ? round((($totalRevenue - $prevRevenue) / $prevRevenue) * 100, 2) 
+        $prevExpenses = Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])
+            ->sum('amount');
+        $prevCOGS = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
+            ->sum('total_cost');
+        $prevNetProfit = $prevRevenue - $prevCOGS - $prevExpenses;
+
+        $revenueGrowth = $prevRevenue > 0
+            ? round((($totalRevenue - $prevRevenue) / $prevRevenue) * 100, 2)
+            : 0;
+        $expensesGrowth = $prevExpenses > 0
+            ? round((($totalExpenses - $prevExpenses) / $prevExpenses) * 100, 2)
+            : 0;
+        $profitGrowth = $prevNetProfit != 0
+            ? round((($netProfit - $prevNetProfit) / abs($prevNetProfit)) * 100, 2)
             : 0;
 
         $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
@@ -81,6 +96,8 @@ class FinancialReportController extends Controller
             $response['total_expenses'] = (float) $totalExpenses;
             $response['net_profit'] = (float) $netProfit;
             $response['profit_margin'] = $profitMargin;
+            $response['expenses_growth'] = $expensesGrowth;
+            $response['profit_growth'] = $profitGrowth;
         }
 
         return response()->json($response);
@@ -95,44 +112,49 @@ class FinancialReportController extends Controller
         $startDate = $request->input('start_date', Carbon::now()->subMonths(6)->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        $format = $this->getDateFormat($period);
-
-            $revenues = Invoice::selectRaw(
-                    $this->dateFormatExpr('invoice_date', $period) . " as period,\n                SUM(total) as revenue,\n                COUNT(*) as invoice_count"
-                )
+        $revenues = Invoice::selectRaw(
+                $this->dateFormatExpr('invoice_date', $period) . " as period,\n" .
+                "SUM(total) as revenue,\n" .
+                "SUM(total_cost) as cogs,\n" .
+                "COUNT(*) as invoice_count"
+            )
+            ->where('status', '!=', 'cancelled')
             ->whereBetween('invoice_date', [$startDate, $endDate])
             ->groupBy('period')
             ->orderBy('period')
             ->get()
             ->keyBy('period');
 
-            $expenses = Expense::selectRaw(
-                    $this->dateFormatExpr('expense_date', $period) . " as period,\n                SUM(amount) as expenses"
-                )
+        $expenses = Expense::selectRaw(
+                $this->dateFormatExpr('expense_date', $period) . " as period,\n" .
+                "SUM(amount) as expenses"
+            )
             ->whereBetween('expense_date', [$startDate, $endDate])
             ->groupBy('period')
             ->get()
             ->keyBy('period');
 
         $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
-        
+        $allPeriods = $revenues->keys()->merge($expenses->keys())->unique()->sort();
+
         $result = $allPeriods->map(function ($periodKey) use ($revenues, $expenses, $canViewCosts) {
             $revenue = $revenues->get($periodKey);
             $expense = $expenses->get($periodKey);
-            
+
             $revenueAmount = $revenue ? (float) $revenue->revenue : 0;
+            $cogsAmount = $revenue ? (float) $revenue->cogs : 0;
             $expenseAmount = $expense ? (float) $expense->expenses : 0;
-            
+
             $item = [
                 'period' => $periodKey,
                 'date' => $periodKey,
                 'revenue' => $revenueAmount,
-                'invoice_count' => $revenue ? $revenue->invoice_count : 0
+                'invoice_count' => $revenue ? (int) $revenue->invoice_count : 0
             ];
 
             if ($canViewCosts) {
                 $item['expenses'] = $expenseAmount;
-                $item['profit'] = $revenueAmount - $expenseAmount;
+                $item['profit'] = $revenueAmount - $cogsAmount - $expenseAmount;
             }
 
             return $item;
@@ -188,14 +210,16 @@ class FinancialReportController extends Controller
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        // إجمالي الإيرادات
-        $totalRevenue = Invoice::whereBetween('invoice_date', [$startDate, $endDate])
+        // إجمالي الإيرادات (استبعاد الفواتير الملغاة)
+        $totalRevenue = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
             ->sum('total');
 
         // تكلفة البضاعة المباعة
         $costOfGoodsSold = InvoiceItem::join('invoices', 'invoice_items.invoice_id', '=', 'invoices.id')
             ->where('invoices.is_archived', false)
             ->where('invoices.is_proforma', false)
+            ->where('invoices.status', '!=', 'cancelled')
             ->whereBetween('invoices.invoice_date', [$startDate, $endDate])
             ->sum('invoice_items.total_cost');
 
@@ -214,15 +238,20 @@ class FinancialReportController extends Controller
         $netMargin = $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0;
 
         // مقارنة مع الفترة السابقة
-        $periodLength = Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate));
-        $prevStartDate = Carbon::parse($startDate)->subDays($periodLength)->format('Y-m-d');
-        $prevEndDate = Carbon::parse($startDate)->subDay()->format('Y-m-d');
+        [$prevStartDate, $prevEndDate] = $this->previousPeriodDates($startDate, $endDate);
 
-        $prevNetProfit = Invoice::whereBetween('invoice_date', [$prevStartDate, $prevEndDate])->sum('total')
-            - Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])->sum('amount');
+        $prevRevenue = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
+            ->sum('total');
+        $prevCOGS = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$prevStartDate, $prevEndDate])
+            ->sum('total_cost');
+        $prevExpenses = Expense::whereBetween('expense_date', [$prevStartDate, $prevEndDate])
+            ->sum('amount');
+        $prevNetProfit = $prevRevenue - $prevCOGS - $prevExpenses;
 
-        $profitGrowth = $prevNetProfit != 0 
-            ? round((($netProfit - $prevNetProfit) / abs($prevNetProfit)) * 100, 2) 
+        $profitGrowth = $prevNetProfit != 0
+            ? round((($netProfit - $prevNetProfit) / abs($prevNetProfit)) * 100, 2)
             : 0;
 
         if (!$request->user()->hasPermissionTo('invoices.view_costs')) {
@@ -257,13 +286,16 @@ class FinancialReportController extends Controller
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        // إجمالي الإيرادات
-        $revenue = Invoice::whereBetween('invoice_date', [$startDate, $endDate])->sum('total');
+        // إجمالي الإيرادات (استبعاد الفواتير الملغاة)
+        $revenue = Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
+            ->sum('total');
 
         // تكلفة المبيعات
         $costOfSales = InvoiceItem::join('invoices', 'invoice_items.invoice_id', '=', 'invoices.id')
             ->where('invoices.is_archived', false)
             ->where('invoices.is_proforma', false)
+            ->where('invoices.status', '!=', 'cancelled')
             ->whereBetween('invoices.invoice_date', [$startDate, $endDate])
             ->sum('invoice_items.total_cost');
 
@@ -308,8 +340,8 @@ class FinancialReportController extends Controller
         $date = $request->input('date', Carbon::now()->format('Y-m-d'));
 
         // الأصول المتداولة
-        $cashBalance = CashBalance::first();
-        $cash = $cashBalance ? $cashBalance->cash_balance + $cashBalance->bank_balance : 0;
+        $cashBalance = CashBalance::getBalance();
+        $cash = $cashBalance ? (float) $cashBalance->cash_balance + (float) $cashBalance->bank_balance : 0;
         $receivables = Debt::where('is_paid', false)->sum('remaining_amount');
         $inventoryValue = \App\Models\InventoryItem::selectRaw('SUM(current_quantity * COALESCE(unit_cost, 0)) as total')->value('total') ?? 0;
         
@@ -378,21 +410,21 @@ class FinancialReportController extends Controller
         $startDate = $request->input('start_date', Carbon::now()->subMonths(12)->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-        $format = $this->getDateFormat($period);
-
-            $revenues = Invoice::selectRaw(
-                    $this->dateFormatExpr('invoice_date', $period) . " as period,
-                    SUM(total) as revenue"
-                )
+        $revenues = Invoice::selectRaw(
+                $this->dateFormatExpr('invoice_date', $period) . " as period,
+                SUM(total) as revenue,
+                SUM(total_cost) as cogs"
+            )
+            ->where('status', '!=', 'cancelled')
             ->whereBetween('invoice_date', [$startDate, $endDate])
             ->groupBy('period')
             ->get()
             ->keyBy('period');
 
-            $expenses = Expense::selectRaw(
-                    $this->dateFormatExpr('expense_date', $period) . " as period,
-                    SUM(amount) as expenses"
-                )
+        $expenses = Expense::selectRaw(
+                $this->dateFormatExpr('expense_date', $period) . " as period,
+                SUM(amount) as expenses"
+            )
             ->whereBetween('expense_date', [$startDate, $endDate])
             ->groupBy('period')
             ->get()
@@ -404,12 +436,13 @@ class FinancialReportController extends Controller
         $result = $allPeriods->map(function ($periodKey) use ($revenues, $expenses, $canViewCosts) {
             $revenue = $revenues->get($periodKey);
             $expense = $expenses->get($periodKey);
-            
+
             $revenueAmount = $revenue ? (float) $revenue->revenue : 0;
+            $cogsAmount = $revenue ? (float) $revenue->cogs : 0;
             $expenseAmount = $expense ? (float) $expense->expenses : 0;
-            $profit = $revenueAmount - $expenseAmount;
+            $profit = $revenueAmount - $cogsAmount - $expenseAmount;
             $margin = $revenueAmount > 0 ? round(($profit / $revenueAmount) * 100, 2) : 0;
-            
+
             $item = [
                 'period' => $periodKey,
                 'revenue' => $revenueAmount,
@@ -428,51 +461,102 @@ class FinancialReportController extends Controller
     }
 
     /**
+     * مؤشرات الأداء المالي (KPIs)
+     */
+    public function kpis(Request $request)
+    {
+        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
+        $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+
+        $totalRevenue = (float) Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
+            ->sum('total');
+        $totalPaid = (float) Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
+            ->sum('paid_amount');
+        $totalCOGS = (float) Invoice::where('status', '!=', 'cancelled')
+            ->whereBetween('invoice_date', [$startDate, $endDate])
+            ->sum('total_cost');
+        $totalExpenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])
+            ->sum('amount');
+
+        $grossProfit = $totalRevenue - $totalCOGS;
+        $netProfit = $grossProfit - $totalExpenses;
+        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
+
+        return response()->json([
+            'collection_rate' => $totalRevenue > 0 ? round(($totalPaid / $totalRevenue) * 100, 2) : 0,
+            'gross_profit_margin' => $canViewCosts && $totalRevenue > 0 ? round(($grossProfit / $totalRevenue) * 100, 2) : 0,
+            'net_profit_margin' => $canViewCosts && $totalRevenue > 0 ? round(($netProfit / $totalRevenue) * 100, 2) : 0,
+            'operating_expense_ratio' => $canViewCosts && $totalRevenue > 0 ? round(($totalExpenses / $totalRevenue) * 100, 2) : 0,
+        ]);
+    }
+
+    /**
      * تصدير التقرير
      */
-    public function export(Request $request, string $type, string $format)
+    public function export(Request $request, string $type, ?string $format = null)
     {
-        // سيتم تنفيذها لاحقاً مع خدمة التصدير
-        return response()->json(['message' => 'Export functionality coming soon']);
-    }
+        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
+        $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $period = $request->input('period', 'monthly');
+        $canViewCosts = $request->user()->hasPermissionTo('invoices.view_costs');
 
-    /**
-     * دالة مساعدة لتنسيق التاريخ
-     */
-    private function getSQLiteDateFormat($period)
-    {
-        return match($period) {
-            'daily' => '%Y-%m-%d',
-            'weekly' => '%Y-%W',
-            'monthly' => '%Y-%m',
-            'quarterly' => '%Y-%m', // Will handle quarterly in PHP
-            'yearly' => '%Y',
-            default => '%Y-%m'
-        };
-    }
+        $rows = [];
+        if ($type === 'profit-loss' || $type === 'income-statement') {
+            $revenue = (float) Invoice::where('status', '!=', 'cancelled')
+                ->whereBetween('invoice_date', [$startDate, $endDate])->sum('total');
+            $cogs = (float) Invoice::where('status', '!=', 'cancelled')
+                ->whereBetween('invoice_date', [$startDate, $endDate])->sum('total_cost');
+            $expenses = (float) Expense::whereBetween('expense_date', [$startDate, $endDate])->sum('amount');
+            $grossProfit = $revenue - $cogs;
+            $netProfit = $grossProfit - $expenses;
 
-    private function getDateFormat($period)
-    {
-        return match($period) {
-            'daily' => '%Y-%m-%d',
-            'weekly' => '%Y-%u',
-            'monthly' => '%Y-%m',
-            'quarterly' => '%Y-Q%q',
-            'yearly' => '%Y',
-            default => '%Y-%m'
-        };
-    }
+            $headers = ['البند', 'المبلغ'];
+            $rows[] = ['إجمالي الإيرادات', $revenue];
+            if ($canViewCosts) {
+                $rows[] = ['تكلفة البضاعة المباعة', $cogs];
+                $rows[] = ['إجمالي الربح', $grossProfit];
+                $rows[] = ['المصروفات التشغيلية', $expenses];
+                $rows[] = ['صافي الربح', $netProfit];
+            }
+        } else {
+            $headers = ['الفترة', 'الإيرادات', 'عدد الفواتير', 'المصروفات', 'صافي الربح'];
+            $revenues = Invoice::selectRaw(
+                    $this->dateFormatExpr('invoice_date', $period) . " as period, SUM(total) as revenue, SUM(total_cost) as cogs, COUNT(*) as invoice_count"
+                )
+                ->where('status', '!=', 'cancelled')
+                ->whereBetween('invoice_date', [$startDate, $endDate])
+                ->groupBy('period')
+                ->orderBy('period')
+                ->get()
+                ->keyBy('period');
 
-    /**
-     * Build a DB-driver aware date format expression for grouping.
-     */
-    private function dateFormatExpr(string $column, string $period): string
-    {
-        $driver = DB::getDriverName();
-        if ($driver === 'sqlite') {
-            return "strftime('" . $this->getSQLiteDateFormat($period) . "', $column)";
+            $expenses = Expense::selectRaw(
+                    $this->dateFormatExpr('expense_date', $period) . " as period, SUM(amount) as expenses"
+                )
+                ->whereBetween('expense_date', [$startDate, $endDate])
+                ->groupBy('period')
+                ->get()
+                ->keyBy('period');
+
+            $allPeriods = $revenues->keys()->merge($expenses->keys())->unique()->sort();
+            foreach ($allPeriods as $p) {
+                $rev = $revenues->get($p);
+                $exp = $expenses->get($p);
+                $revAmt = $rev ? (float) $rev->revenue : 0;
+                $cogsAmt = $rev ? (float) $rev->cogs : 0;
+                $expAmt = $exp ? (float) $exp->expenses : 0;
+                $rows[] = [
+                    $p,
+                    $revAmt,
+                    $rev ? (int) $rev->invoice_count : 0,
+                    $canViewCosts ? $expAmt : 0,
+                    $canViewCosts ? ($revAmt - $cogsAmt - $expAmt) : 0,
+                ];
+            }
         }
-        // Default to MySQL/MariaDB DATE_FORMAT
-        return "DATE_FORMAT($column, '" . $this->getDateFormat($period) . "')";
+
+        return $this->csvResponse("financial-{$type}-{$startDate}-to-{$endDate}", $headers, $rows);
     }
 }

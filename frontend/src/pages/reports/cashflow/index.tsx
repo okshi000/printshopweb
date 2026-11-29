@@ -138,15 +138,18 @@ export const CashflowReportsPage: React.FC = () => {
       title: 'النوع',
       render: (value: unknown) => {
         const type = value as string;
-        const isInflow = type === 'inflow';
+        const isInflow = type === 'inflow' || type === 'income' || type === 'initial';
+        const isTransfer = type === 'transfer';
         return (
           <div className="flex items-center gap-2">
             {isInflow ? (
               <TrendingUp className="h-4 w-4 text-green-500" />
+            ) : isTransfer ? (
+              <ArrowUpDown className="h-4 w-4 text-blue-500" />
             ) : (
               <TrendingDown className="h-4 w-4 text-red-500" />
             )}
-            <span>{isInflow ? 'إيداع' : 'سحب'}</span>
+            <span>{isInflow ? 'إيداع' : isTransfer ? 'تحويل' : 'سحب'}</span>
           </div>
         );
       },
@@ -158,9 +161,11 @@ export const CashflowReportsPage: React.FC = () => {
       render: (value: unknown, row: Record<string, unknown>) => {
         const type = row.type as string;
         const amount = value as number;
+        const isInflow = type === 'inflow' || type === 'income' || type === 'initial';
+        const isTransfer = type === 'transfer';
         return (
-          <span className={type === 'inflow' ? 'text-green-600' : 'text-red-600'}>
-            {type === 'inflow' ? '+' : '-'}{formatCurrency(amount)}
+          <span className={isInflow ? 'text-green-600' : isTransfer ? 'text-blue-600' : 'text-red-600'}>
+            {isInflow ? '+' : isTransfer ? '' : '-'}{formatCurrency(amount)}
           </span>
         );
       },

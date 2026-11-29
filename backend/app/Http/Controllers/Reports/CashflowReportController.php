@@ -16,6 +16,31 @@ use Carbon\Carbon;
  */
 class CashflowReportController extends Controller
 {
+    use ReportHelperTrait;
+
+    private function formatCategoryLabel(?string $refType, string $movementType): string
+    {
+        return match ($refType) {
+            'invoice_payment' => 'دفعات الفواتير',
+            'debt_repayment' => 'تحصيل ديون',
+            'expense' => 'مصروفات',
+            'withdrawal' => 'مسحوبات',
+            'custody', 'custody_disbursement' => 'عُهد',
+            'custody_return' => 'مرتجع عُهدة',
+            'supplier_payment' => 'دفعات موردين',
+            'initial' => 'رصيد افتتاحي',
+            'adjustment' => 'تسوية رصيد',
+            null, '' => match ($movementType) {
+                'income', 'initial' => 'إيداع نقدي',
+                'expense' => 'مصروفات',
+                'withdrawal' => 'مسحوبات',
+                'transfer' => 'تحويل داخلي',
+                default => 'أخرى',
+            },
+            default => $refType,
+        };
+    }
+
     /**
      * ملخص التدفق النقدي
      */
@@ -23,42 +48,51 @@ class CashflowReportController extends Controller
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $rangeStart = $startDate . ' 00:00:00';
+        $rangeEnd = $endDate . ' 23:59:59';
 
-        // الرصيد الافتتاحي - مجموع أرصدة بداية الفترة
-        $cashBalanceRecord = CashBalance::first();
-        $openingBalance = $cashBalanceRecord ? $cashBalanceRecord->cash_balance + $cashBalanceRecord->bank_balance : 0;
-        
         // إجمالي الإيداعات
-        $totalInflows = CashMovement::whereIn('movement_type', ['income', 'initial'])
-            ->whereBetween('movement_date', [$startDate, $endDate])
+        $totalInflows = (float) CashMovement::whereIn('movement_type', ['income', 'initial'])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->sum('amount');
 
         // إجمالي المسحوبات
-        $totalOutflows = CashMovement::whereIn('movement_type', ['expense', 'withdrawal'])
-            ->whereBetween('movement_date', [$startDate, $endDate])
+        $totalOutflows = (float) CashMovement::whereIn('movement_type', ['expense', 'withdrawal'])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->sum('amount');
 
         // صافي التدفق
         $netCashFlow = $totalInflows - $totalOutflows;
 
-        // الرصيد الختامي
-        $closingBalance = $openingBalance + $netCashFlow;
+        // الرصيد الحالي الفعلي والحساب العكسي للرصيد الختامي والافتتاحي للفترة
+        $cashBalanceRecord = CashBalance::getBalance();
+        $currentBalance = (float) $cashBalanceRecord->cash_balance + (float) $cashBalanceRecord->bank_balance;
+
+        $afterInflows = (float) CashMovement::whereIn('movement_type', ['income', 'initial'])
+            ->where('movement_date', '>', $rangeEnd)
+            ->sum('amount');
+        $afterOutflows = (float) CashMovement::whereIn('movement_type', ['expense', 'withdrawal'])
+            ->where('movement_date', '>', $rangeEnd)
+            ->sum('amount');
+
+        $closingBalance = $currentBalance - ($afterInflows - $afterOutflows);
+        $openingBalance = $closingBalance - $netCashFlow;
 
         // عدد الحركات
         $inflowCount = CashMovement::whereIn('movement_type', ['income', 'initial'])
-            ->whereBetween('movement_date', [$startDate, $endDate])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->count();
 
         $outflowCount = CashMovement::whereIn('movement_type', ['expense', 'withdrawal'])
-            ->whereBetween('movement_date', [$startDate, $endDate])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->count();
 
         return response()->json([
-            'opening_balance' => (float) $openingBalance,
-            'total_inflows' => (float) $totalInflows,
-            'total_outflows' => (float) $totalOutflows,
-            'net_cash_flow' => (float) $netCashFlow,
-            'closing_balance' => (float) $closingBalance,
+            'opening_balance' => round($openingBalance, 2),
+            'total_inflows' => round($totalInflows, 2),
+            'total_outflows' => round($totalOutflows, 2),
+            'net_cash_flow' => round($netCashFlow, 2),
+            'closing_balance' => round($closingBalance, 2),
             'inflow_count' => $inflowCount,
             'outflow_count' => $outflowCount,
             'period' => [
@@ -76,8 +110,8 @@ class CashflowReportController extends Controller
         $period = $request->input('period', 'monthly');
         $startDate = $request->input('start_date', Carbon::now()->subMonths(6)->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
-
-        $format = $this->getDateFormat($period);
+        $rangeStart = $startDate . ' 00:00:00';
+        $rangeEnd = $endDate . ' 23:59:59';
 
         $data = CashMovement::selectRaw(
             $this->dateFormatExpr('movement_date', $period) . " as period,\n" .
@@ -86,28 +120,37 @@ class CashflowReportController extends Controller
             "COUNT(CASE WHEN movement_type IN ('income', 'initial') THEN 1 END) as inflow_count,\n" .
             "COUNT(CASE WHEN movement_type IN ('expense', 'withdrawal') THEN 1 END) as outflow_count"
             )
-            ->whereBetween('movement_date', [$startDate, $endDate])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->groupBy('period')
             ->orderBy('period')
             ->get();
 
-        // حساب الرصيد التراكمي
-        $cashBalanceRecord = CashBalance::first();
-        $balance = $cashBalanceRecord ? $cashBalanceRecord->cash_balance + $cashBalanceRecord->bank_balance : 0;
-        
+        // حساب الرصيد الافتتاحي قبل بداية الفترة
+        $cashBalanceRecord = CashBalance::getBalance();
+        $currentBalance = (float) $cashBalanceRecord->cash_balance + (float) $cashBalanceRecord->bank_balance;
+        $fromStartInflows = (float) CashMovement::whereIn('movement_type', ['income', 'initial'])
+            ->where('movement_date', '>=', $rangeStart)
+            ->sum('amount');
+        $fromStartOutflows = (float) CashMovement::whereIn('movement_type', ['expense', 'withdrawal'])
+            ->where('movement_date', '>=', $rangeStart)
+            ->sum('amount');
+        $balance = $currentBalance - ($fromStartInflows - $fromStartOutflows);
+
         $result = $data->map(function ($item) use (&$balance) {
-            $netFlow = $item->inflows - $item->outflows;
+            $inflows = (float) $item->inflows;
+            $outflows = (float) $item->outflows;
+            $netFlow = $inflows - $outflows;
             $balance += $netFlow;
-            
+
             return [
                 'period' => $item->period,
                 'date' => $item->period,
-                'inflows' => (float) $item->inflows,
-                'outflows' => (float) $item->outflows,
-                'net_flow' => (float) $netFlow,
-                'balance' => (float) $balance,
-                'inflow_count' => $item->inflow_count,
-                'outflow_count' => $item->outflow_count
+                'inflows' => $inflows,
+                'outflows' => $outflows,
+                'net_flow' => $netFlow,
+                'balance' => round($balance, 2),
+                'inflow_count' => (int) $item->inflow_count,
+                'outflow_count' => (int) $item->outflow_count
             ];
         });
 
@@ -121,6 +164,8 @@ class CashflowReportController extends Controller
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $rangeStart = $startDate . ' 00:00:00';
+        $rangeEnd = $endDate . ' 23:59:59';
 
         // الإيداعات حسب المصدر
         $inflows = CashMovement::select(
@@ -129,12 +174,17 @@ class CashflowReportController extends Controller
                 DB::raw('COUNT(*) as transaction_count')
             )
             ->whereIn('movement_type', ['income', 'initial'])
-            ->whereBetween('movement_date', [$startDate, $endDate])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->groupBy('reference_type')
             ->orderByDesc('amount')
             ->get()
             ->map(function ($item) {
-                return array_merge($item->toArray(), ['type' => 'inflow']);
+                return [
+                    'category' => $this->formatCategoryLabel($item->category, 'income'),
+                    'amount' => (float) $item->amount,
+                    'transaction_count' => (int) $item->transaction_count,
+                    'type' => 'inflow',
+                ];
             });
 
         // المسحوبات حسب الفئة
@@ -144,12 +194,17 @@ class CashflowReportController extends Controller
                 DB::raw('COUNT(*) as transaction_count')
             )
             ->whereIn('movement_type', ['expense', 'withdrawal'])
-            ->whereBetween('movement_date', [$startDate, $endDate])
+            ->whereBetween('movement_date', [$rangeStart, $rangeEnd])
             ->groupBy('reference_type')
             ->orderByDesc('amount')
             ->get()
             ->map(function ($item) {
-                return array_merge($item->toArray(), ['type' => 'outflow']);
+                return [
+                    'category' => $this->formatCategoryLabel($item->category, 'expense'),
+                    'amount' => (float) $item->amount,
+                    'transaction_count' => (int) $item->transaction_count,
+                    'type' => 'outflow',
+                ];
             });
 
         // حساب النسب المئوية
@@ -176,6 +231,8 @@ class CashflowReportController extends Controller
     {
         $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
         $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $rangeStart = $startDate . ' 00:00:00';
+        $rangeEnd = $endDate . ' 23:59:59';
         $type = $request->input('type'); // in, out
         $category = $request->input('category');
         $limit = $request->input('limit', 100);
@@ -183,13 +240,13 @@ class CashflowReportController extends Controller
         $query = CashMovement::select(
             'id',
             'movement_date as created_at',
-            'movement_type as type',
-            'reference_type as category',
+            'movement_type',
+            'reference_type',
             'amount',
             'description',
             'reference_id as reference'
         )
-        ->whereBetween('movement_date', [$startDate, $endDate]);
+        ->whereBetween('movement_date', [$rangeStart, $rangeEnd]);
 
         if ($type) {
             if ($type === 'in') {
@@ -207,7 +264,24 @@ class CashflowReportController extends Controller
 
         $data = $query->orderBy('movement_date', 'desc')
             ->limit($limit)
-            ->get();
+            ->get()
+            ->map(function ($item) {
+                $isInflow = in_array($item->movement_type, ['income', 'initial'], true);
+                $normalizedType = $item->movement_type === 'transfer'
+                    ? 'transfer'
+                    : ($isInflow ? 'inflow' : 'outflow');
+
+                return [
+                    'id' => (int) $item->id,
+                    'created_at' => $item->created_at,
+                    'type' => $normalizedType,
+                    'movement_type' => $item->movement_type,
+                    'category' => $this->formatCategoryLabel($item->reference_type, $item->movement_type),
+                    'amount' => (float) $item->amount,
+                    'description' => $item->description,
+                    'reference' => $item->reference,
+                ];
+            });
 
         return response()->json($data);
     }
@@ -217,31 +291,37 @@ class CashflowReportController extends Controller
      */
     public function balanceBySource(Request $request)
     {
-        $cashBalanceRecord = CashBalance::first();
-        
-        if (!$cashBalanceRecord) {
-            return response()->json([]);
-        }
+        $cashBalanceRecord = CashBalance::getBalance();
 
-        $cashBalance = (float) $cashBalanceRecord->cash_balance;
-        $bankBalance = (float) $cashBalanceRecord->bank_balance;
-        $total = $cashBalance + $bankBalance;
+        $drawerBalance = (float) ($cashBalanceRecord->drawer_balance ?? 0);
+        $vaultBalance = (float) ($cashBalanceRecord->vault_balance ?? 0);
+        $bankBalance = (float) ($cashBalanceRecord->bank_balance ?? 0);
+        $total = $drawerBalance + $vaultBalance + $bankBalance;
 
-        $cashTransactions = CashMovement::where('source', 'cash')->count();
+        $drawerTransactions = CashMovement::whereIn('source', ['drawer', 'cash'])->count();
+        $vaultTransactions = CashMovement::where('source', 'vault')->count();
         $bankTransactions = CashMovement::where('source', 'bank')->count();
 
         $result = [
             [
                 'id' => 1,
-                'source_name' => 'الصندوق (كاش)',
-                'balance' => $cashBalance,
+                'source_name' => 'درج المكتب',
+                'balance' => $drawerBalance,
                 'last_updated' => $cashBalanceRecord->updated_at,
-                'percentage' => $total > 0 ? round(($cashBalance / $total) * 100, 2) : 0,
-                'transaction_count' => $cashTransactions
+                'percentage' => $total > 0 ? round(($drawerBalance / $total) * 100, 2) : 0,
+                'transaction_count' => $drawerTransactions
             ],
             [
                 'id' => 2,
-                'source_name' => 'البنك',
+                'source_name' => 'الخزينة الرئيسية',
+                'balance' => $vaultBalance,
+                'last_updated' => $cashBalanceRecord->updated_at,
+                'percentage' => $total > 0 ? round(($vaultBalance / $total) * 100, 2) : 0,
+                'transaction_count' => $vaultTransactions
+            ],
+            [
+                'id' => 3,
+                'source_name' => 'حساب البنك',
                 'balance' => $bankBalance,
                 'last_updated' => $cashBalanceRecord->updated_at,
                 'percentage' => $total > 0 ? round(($bankBalance / $total) * 100, 2) : 0,
@@ -335,39 +415,25 @@ class CashflowReportController extends Controller
     /**
      * تصدير التقرير
      */
-    public function export(Request $request, string $type, string $format)
+    public function export(Request $request, string $type, ?string $format = null)
     {
-        return response()->json(['message' => 'Export functionality coming soon']);
-    }
+        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
+        $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
 
-    /**
-     * دالة مساعدة لتنسيق التاريخ
-     */
-    private function getDateFormat($period)
-    {
-        return match($period) {
-            'daily' => '%Y-%m-%d',
-            'weekly' => '%Y-%u',
-            'monthly' => '%Y-%m',
-            'quarterly' => '%Y-Q%q',
-            'yearly' => '%Y',
-            default => '%Y-%m'
-        };
-    }
-
-    private function dateFormatExpr(string $column, string $period): string
-    {
-        $driver = DB::getDriverName();
-        if ($driver === 'sqlite') {
-            return "strftime('" . match($period) {
-                'daily' => '%Y-%m-%d',
-                'weekly' => '%Y-%W',
-                'monthly' => '%Y-%m',
-                'quarterly' => '%Y-%m',
-                'yearly' => '%Y',
-                default => '%Y-%m'
-            } . "', $column)";
+        if ($type === 'trend') {
+            $data = $this->trend($request)->getData(true);
+            $headers = ['الفترة', 'الإيداعات', 'المسحوبات', 'صافي التدفق', 'الرصيد'];
+            $rows = array_map(fn($r) => [
+                $r['period'], $r['inflows'], $r['outflows'], $r['net_flow'], $r['balance'],
+            ], $data);
+        } else {
+            $data = $this->movements($request)->getData(true);
+            $headers = ['التاريخ', 'النوع', 'الفئة', 'المبلغ', 'الوصف'];
+            $rows = array_map(fn($r) => [
+                $r['created_at'], $r['type'], $r['category'], $r['amount'], $r['description'] ?? '',
+            ], $data);
         }
-        return "DATE_FORMAT($column, '" . $this->getDateFormat($period) . "')";
+
+        return $this->csvResponse("cashflow-{$type}-{$startDate}-to-{$endDate}", $headers, $rows);
     }
 }

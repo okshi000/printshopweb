@@ -158,6 +158,8 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
             Route::get('/profit-loss', [\App\Http\Controllers\Reports\FinancialReportController::class, 'profitLoss']);
             Route::get('/income-statement', [\App\Http\Controllers\Reports\FinancialReportController::class, 'incomeStatement']);
             Route::get('/balance-sheet', [\App\Http\Controllers\Reports\FinancialReportController::class, 'balanceSheet']);
+            Route::get('/kpis', [\App\Http\Controllers\Reports\FinancialReportController::class, 'kpis']);
+            Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\FinancialReportController::class, 'export']);
         });
         // Sales Reports - تقارير المبيعات
         Route::prefix('sales')->group(function () {
@@ -167,7 +169,7 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
             Route::get('/by-period', [\App\Http\Controllers\Reports\SalesReportController::class, 'trend']);
             Route::get('/top-products', [\App\Http\Controllers\Reports\SalesReportController::class, 'topProducts']);
             Route::get('/invoices', [\App\Http\Controllers\Reports\SalesReportController::class, 'trend']);
-            Route::get('/export/{type}', [\App\Http\Controllers\Reports\SalesReportController::class, 'export']);
+            Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\SalesReportController::class, 'export']);
         });
         
         // Inventory Reports - تقارير المخزون
@@ -178,14 +180,14 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
             Route::get('/movements/summary', [\App\Http\Controllers\Reports\InventoryReportController::class, 'movementSummary']);
             Route::get('/valuation', [\App\Http\Controllers\Reports\InventoryReportController::class, 'valuation']);
             Route::get('/low-stock', [\App\Http\Controllers\Reports\InventoryReportController::class, 'lowStock']);
-            Route::get('/export/{type}', [\App\Http\Controllers\Reports\InventoryReportController::class, 'export']);
+            Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\InventoryReportController::class, 'export']);
         });
         
         // Customer Reports - تقارير العملاء
         Route::prefix('customers')->group(function () {
             Route::get('/summary', [\App\Http\Controllers\Reports\CustomerReportController::class, 'summary']);
             Route::get('/report', [\App\Http\Controllers\Reports\CustomerReportController::class, 'report']);
-            Route::get('/export/{type}', [\App\Http\Controllers\Reports\CustomerReportController::class, 'export']);
+            Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\CustomerReportController::class, 'export']);
         });
 
         // Debt Reports - تقارير الديون
@@ -194,6 +196,7 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
             Route::get('/by-customer', [\App\Http\Controllers\Reports\CustomerReportController::class, 'debtByCustomer']);
             Route::get('/aging', [\App\Http\Controllers\Reports\CustomerReportController::class, 'debtAging']);
             Route::get('/repayment-history', [\App\Http\Controllers\Reports\CustomerReportController::class, 'repaymentHistory']);
+            Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\CustomerReportController::class, 'export']);
         });
         
         // AI Reports - تقارير الذكاء الاصطناعي
@@ -212,7 +215,7 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
             Route::get('/balance-by-source', [\App\Http\Controllers\Reports\CashflowReportController::class, 'balanceBySource']);
             Route::get('/daily-summary', [\App\Http\Controllers\Reports\CashflowReportController::class, 'dailySummary']);
             Route::get('/forecast', [\App\Http\Controllers\Reports\CashflowReportController::class, 'forecast']);
-            Route::get('/export/{type}', [\App\Http\Controllers\Reports\CashflowReportController::class, 'export']);
+            Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\CashflowReportController::class, 'export']);
         });
     });
 
