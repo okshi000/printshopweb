@@ -252,7 +252,7 @@ class SupplierController extends Controller
                 COALESCE(SUM(CASE WHEN invoices.status = 'ready' THEN item_costs.amount ELSE 0 END), 0) as ready_costs,
                 COALESCE(SUM(CASE WHEN invoices.remaining_amount <= 0 THEN item_costs.amount ELSE 0 END), 0) as costs_on_paid_invoices,
                 COALESCE(SUM(CASE WHEN invoices.remaining_amount > 0 AND invoices.paid_amount > 0 THEN item_costs.amount ELSE 0 END), 0) as costs_on_partial_invoices,
-                COALESCE(SUM(CASE WHEN invoices.paid_amount <= 0 THEN item_costs.amount ELSE 0 END), 0) as costs_on_unpaid_invoices
+                COALESCE(SUM(CASE WHEN invoices.remaining_amount > 0 AND invoices.paid_amount <= 0 THEN item_costs.amount ELSE 0 END), 0) as costs_on_unpaid_invoices
             ")
             ->first();
 
