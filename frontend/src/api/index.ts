@@ -109,7 +109,26 @@ export const invoicesApi = {
 // Expenses API
 export const expensesApi = {
   list: (params?: Record<string, unknown>) => api.get('/expenses', { params }),
-  create: (data: Record<string, unknown>) => api.post('/expenses', data),
+  statistics: (params?: Record<string, unknown>) => api.get('/expenses/statistics', { params }),
+  export: (params?: Record<string, unknown>) =>
+    api.get('/expenses/export', { params, responseType: 'blob' }),
+  create: (data: FormData | Record<string, unknown>) => {
+    if (data instanceof FormData) {
+      return api.post('/expenses', data, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return api.post('/expenses', data);
+  },
+  update: (id: number, data: FormData | Record<string, unknown>) => {
+    if (data instanceof FormData) {
+      data.append('_method', 'PUT');
+      return api.post(`/expenses/${id}`, data, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+    }
+    return api.put(`/expenses/${id}`, data);
+  },
   delete: (id: number) => api.delete(`/expenses/${id}`),
   types: () => api.get('/expense-types'),
   createType: (data: Record<string, unknown>) => api.post('/expense-types', data),

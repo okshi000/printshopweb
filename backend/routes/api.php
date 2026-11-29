@@ -75,7 +75,9 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
     });
 
     // Expenses
-    Route::apiResource('expenses', ExpenseController::class)->except(['update']);
+    Route::get('/expenses/statistics', [ExpenseController::class, 'statistics']);
+    Route::get('/expenses/export', [ExpenseController::class, 'export']);
+    Route::apiResource('expenses', ExpenseController::class);
     Route::get('/expense-types', [ExpenseController::class, 'types']);
     Route::post('/expense-types', [ExpenseController::class, 'storeType']);
     Route::put('/expense-types/{expenseType}', [ExpenseController::class, 'updateType']);

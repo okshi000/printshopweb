@@ -714,6 +714,16 @@ class FinancialReportController extends Controller
                     'count' => (int) $row->count,
                 ];
             })
+            ->groupBy('method')
+            ->map(function ($group) {
+                $first = $group->first();
+                return [
+                    'method' => $first['method'],
+                    'label' => $first['label'],
+                    'amount' => (float) $group->sum('amount'),
+                    'count' => (int) $group->sum('count'),
+                ];
+            })
             ->values();
 
         // أكبر الفواتير غير المسددة (مستحقات العملاء)

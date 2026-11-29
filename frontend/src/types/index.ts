@@ -122,19 +122,65 @@ export interface ExpenseType {
   description: string | null;
   is_active: boolean;
   expenses_count?: number;
+  expenses_sum_amount?: number | string | null;
 }
 
 export interface Expense {
   id: number;
   expense_type_id: number;
+  custody_id?: number | null;
   amount: number;
   description?: string | null;
   payment_method: 'drawer' | 'vault' | 'bank' | 'cash' | string;
   expense_date: string;
   notes: string | null;
+  attachment?: string | null;
+  attachment_url?: string | null;
   created_at?: string;
   expense_type?: ExpenseType;
+  custody?: {
+    id: number;
+    employee_name: string;
+    status: string;
+  } | null;
   user?: User;
+}
+
+export interface ExpenseStatistics {
+  overall_total: number;
+  overall_count: number;
+  today_total: number;
+  today_count: number;
+  week_total: number;
+  week_count: number;
+  month_total: number;
+  month_count: number;
+  prev_month_total: number;
+  month_growth: number;
+  filtered_total: number;
+  filtered_count: number;
+  filtered_average: number;
+  direct_total: number;
+  custody_total: number;
+  by_method: {
+    method: string;
+    label: string;
+    amount: number;
+    count: number;
+  }[];
+  by_type: {
+    type_id: number;
+    type_name: string;
+    amount: number;
+    count: number;
+    percentage: number;
+  }[];
+  treasury_balances: {
+    drawer: number;
+    vault: number;
+    bank: number;
+    total: number;
+  };
 }
 
 export interface Withdrawal {
