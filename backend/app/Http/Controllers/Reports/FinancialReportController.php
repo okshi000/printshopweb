@@ -814,6 +814,25 @@ class FinancialReportController extends Controller
         $sortDir = strtolower((string) $request->input('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
         $groupBy = $request->input('group_by', 'auto'); // auto, daily, weekly, monthly
 
+        $excludedRaw = $request->input('excluded_ids', []);
+        if (is_string($excludedRaw)) {
+            $excludedIds = array_values(array_filter(array_map('intval', explode(',', $excludedRaw))));
+        } elseif (is_array($excludedRaw)) {
+            $excludedIds = array_values(array_filter(array_map('intval', $excludedRaw)));
+        } else {
+            $excludedIds = [];
+        }
+
+        $effectiveGroup = $groupBy;
+        if ($effectiveGroup === 'auto') {
+            if ($allTime) {
+                $effectiveGroup = 'monthly';
+            } else {
+                $daysSpan = Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate)) + 1;
+                $effectiveGroup = $daysSpan <= 45 ? 'daily' : ($daysSpan <= 120 ? 'weekly' : 'monthly');
+            }
+        }
+
         $query = $includeArchived ? Invoice::withArchived() : Invoice::query();
         $query->with(['customer:id,name,phone', 'items.costs.supplier:id,name'])
             ->where('status', '!=', 'cancelled');
@@ -908,10 +927,23 @@ class FinancialReportController extends Controller
                 $payStatus = 'partial';
             }
 
+            $invoiceDate = $inv->invoice_date?->format('Y-m-d');
+            $periodKey = null;
+            if ($invoiceDate) {
+                $dt = Carbon::parse($invoiceDate);
+                $periodKey = match ($effectiveGroup) {
+                    'daily' => $dt->format('Y-m-d'),
+                    'weekly' => $dt->startOfWeek()->format('Y-m-d'),
+                    'yearly' => $dt->format('Y'),
+                    default => $dt->format('Y-m'),
+                };
+            }
+
             return [
                 'id' => $inv->id,
                 'invoice_number' => $inv->invoice_number,
-                'invoice_date' => $inv->invoice_date?->format('Y-m-d'),
+                'invoice_date' => $invoiceDate,
+                'period_key' => $periodKey,
                 'customer_id' => $inv->customer_id,
                 'customer_name' => $inv->customer?->name ?? 'عميل نقدي',
                 'customer_phone' => $inv->customer?->phone ?? '',
@@ -944,6 +976,10 @@ class FinancialReportController extends Controller
             $mapped = $mapped->filter(fn($r) => $r['total_cost'] > 0 && $r['profit_margin'] >= 30);
         } elseif ($profitStatus === 'low_margin') {
             $mapped = $mapped->filter(fn($r) => $r['total_cost'] > 0 && $r['profit'] > 0 && $r['profit_margin'] < 20);
+        }
+
+        if (!empty($excludedIds)) {
+            $mapped = $mapped->reject(fn($r) => in_array((int) $r['id'], $excludedIds, true));
         }
 
         // الترتيب
@@ -999,27 +1035,9 @@ class FinancialReportController extends Controller
         ] : null;
 
         // تجميع زمني للرسم البياني (يومي / أسبوعي / شهري)
-        $effectiveGroup = $groupBy;
-        if ($effectiveGroup === 'auto') {
-            if ($allTime) {
-                $effectiveGroup = 'monthly';
-            } else {
-                $daysSpan = Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate)) + 1;
-                $effectiveGroup = $daysSpan <= 45 ? 'daily' : ($daysSpan <= 120 ? 'weekly' : 'monthly');
-            }
-        }
-
         $periodBreakdown = $sorted
-            ->filter(fn($r) => !empty($r['invoice_date']))
-            ->groupBy(function ($r) use ($effectiveGroup) {
-                $dt = Carbon::parse($r['invoice_date']);
-                return match ($effectiveGroup) {
-                    'daily' => $dt->format('Y-m-d'),
-                    'weekly' => $dt->startOfWeek()->format('Y-m-d'),
-                    'yearly' => $dt->format('Y'),
-                    default => $dt->format('Y-m'),
-                };
-            })
+            ->filter(fn($r) => !empty($r['period_key']))
+            ->groupBy('period_key')
             ->map(function ($group, $periodKey) {
                 $rev = round((float) $group->sum('total'), 2);
                 $cost = round((float) $group->sum('total_cost'), 2);

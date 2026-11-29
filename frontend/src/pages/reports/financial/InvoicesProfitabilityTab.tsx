@@ -30,12 +30,16 @@ import {
   Filter,
   CheckCircle2,
   XCircle,
+  RotateCcw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Select,
   SelectContent,
@@ -49,7 +53,12 @@ import { ComboChart } from '@/components/charts';
 import { financialApi } from '@/api/reports/financial.api';
 import { useReportExport } from '@/hooks/reports';
 import { formatCurrency, formatNumber } from '@/lib/utils';
-import type { InvoiceProfitabilityFilters } from '@/types/reports/financial.types';
+import type {
+  InvoiceProfitabilityFilters,
+  InvoiceProfitabilityItem,
+  InvoiceProfitabilityPeriodRow,
+  InvoiceProfitabilityStats,
+} from '@/types/reports/financial.types';
 
 type TimePreset = 'today' | 'week' | 'month' | 'last_month' | 'year' | 'all' | 'custom';
 
@@ -100,12 +109,131 @@ function getPresetDates(preset: TimePreset): { start_date?: string; end_date?: s
   }
 }
 
-const invoiceStatusMap: Record<string, { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }> = {
+const invoiceStatusMap: Record<
+  string,
+  { label: string; variant: 'default' | 'secondary' | 'outline' | 'destructive' }
+> = {
   new: { label: 'جديدة', variant: 'outline' },
   in_progress: { label: 'قيد التنفيذ', variant: 'secondary' },
   ready: { label: 'جاهزة', variant: 'default' },
   delivered: { label: 'تم التسليم', variant: 'default' },
 };
+
+function computeStatsFromInvoices(included: InvoiceProfitabilityItem[]): InvoiceProfitabilityStats {
+  const totalInvoices = included.length;
+  const totalRevenue = included.reduce((sum, r) => sum + r.total, 0);
+  const totalSubtotal = included.reduce((sum, r) => sum + r.subtotal, 0);
+  const totalDiscounts = included.reduce((sum, r) => sum + r.discount, 0);
+  const totalCosts = included.reduce((sum, r) => sum + r.total_cost, 0);
+  const totalInternalCosts = included.reduce((sum, r) => sum + r.internal_cost, 0);
+  const totalExternalCosts = included.reduce((sum, r) => sum + r.external_cost, 0);
+  const totalProfit = included.reduce((sum, r) => sum + r.profit, 0);
+  const totalPaid = included.reduce((sum, r) => sum + r.paid_amount, 0);
+  const totalRemaining = included.reduce((sum, r) => sum + r.remaining_amount, 0);
+
+  const overallMargin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+  const avgProfit = totalInvoices > 0 ? totalProfit / totalInvoices : 0;
+  const avgInvoiceValue = totalInvoices > 0 ? totalRevenue / totalInvoices : 0;
+
+  const withCost = included.filter((r) => r.total_cost > 0);
+  const withCostCount = withCost.length;
+  const costCoverageRate = totalInvoices > 0 ? (withCostCount / totalInvoices) * 100 : 0;
+  const withCostRevenue = withCost.reduce((sum, r) => sum + r.total, 0);
+  const withCostProfit = withCost.reduce((sum, r) => sum + r.profit, 0);
+  const withCostMargin = withCostRevenue > 0 ? (withCostProfit / withCostRevenue) * 100 : 0;
+
+  const profitableCount = included.filter((r) => r.profit > 0).length;
+  const lossCount = included.filter((r) => r.profit < 0).length;
+  const zeroCostCount = included.filter((r) => r.total_cost <= 0).length;
+  const highMarginCount = withCost.filter((r) => r.profit_margin >= 30).length;
+  const lowMarginCount = withCost.filter((r) => r.profit >= 0 && r.profit_margin < 20).length;
+
+  const highestProfitInv =
+    included.length > 0
+      ? included.reduce((best, cur) => (cur.profit > best.profit ? cur : best), included[0])
+      : null;
+
+  const marginCandidates = withCost.filter((r) => r.total > 0);
+  const highestMarginInv =
+    marginCandidates.length > 0
+      ? marginCandidates.reduce(
+          (best, cur) => (cur.profit_margin > best.profit_margin ? cur : best),
+          marginCandidates[0]
+        )
+      : null;
+
+  const lowestProfitInv =
+    withCost.length > 0
+      ? withCost.reduce((low, cur) => (cur.profit < low.profit ? cur : low), withCost[0])
+      : null;
+
+  const toHighlight = (inv: InvoiceProfitabilityItem | null) =>
+    inv
+      ? {
+          id: inv.id,
+          invoice_number: inv.invoice_number,
+          customer_name: inv.customer_name,
+          invoice_date: inv.invoice_date,
+          total: inv.total,
+          total_cost: inv.total_cost,
+          profit: inv.profit,
+          profit_margin: inv.profit_margin,
+        }
+      : null;
+
+  return {
+    total_invoices: totalInvoices,
+    total_revenue: totalRevenue,
+    total_subtotal: totalSubtotal,
+    total_discounts: totalDiscounts,
+    total_costs: totalCosts,
+    total_internal_costs: totalInternalCosts,
+    total_external_costs: totalExternalCosts,
+    total_profit: totalProfit,
+    overall_profit_margin: overallMargin,
+    with_cost_margin: withCostMargin,
+    with_cost_count: withCostCount,
+    cost_coverage_rate: costCoverageRate,
+    average_profit_per_invoice: avgProfit,
+    average_invoice_value: avgInvoiceValue,
+    total_paid: totalPaid,
+    total_remaining: totalRemaining,
+    profitable_count: profitableCount,
+    loss_count: lossCount,
+    zero_cost_count: zeroCostCount,
+    high_margin_count: highMarginCount,
+    low_margin_count: lowMarginCount,
+    highest_profit_invoice: toHighlight(highestProfitInv),
+    highest_margin_invoice: toHighlight(highestMarginInv),
+    lowest_profit_invoice: toHighlight(lowestProfitInv),
+  };
+}
+
+function computePeriodBreakdown(included: InvoiceProfitabilityItem[]): InvoiceProfitabilityPeriodRow[] {
+  const map = new Map<string, { invoices_count: number; revenue: number; cost: number; profit: number }>();
+
+  for (const inv of included) {
+    const key = inv.period_key || inv.invoice_date;
+    if (!key) continue;
+    const prev = map.get(key) || { invoices_count: 0, revenue: 0, cost: 0, profit: 0 };
+    prev.invoices_count += 1;
+    prev.revenue += inv.total;
+    prev.cost += inv.total_cost;
+    prev.profit += inv.profit;
+    map.set(key, prev);
+  }
+
+  return Array.from(map.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([period, row]) => ({
+      period,
+      invoices_count: row.invoices_count,
+      revenue: Math.round(row.revenue * 100) / 100,
+      cost: Math.round(row.cost * 100) / 100,
+      profit: Math.round(row.profit * 100) / 100,
+      margin: row.revenue > 0 ? Math.round((row.profit / row.revenue) * 10000) / 100 : 0,
+    }));
+}
 
 export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> = ({
   initialStartDate,
@@ -132,6 +260,9 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
   >('invoice_date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
+  // الفواتير المستثناة من الحسبة (حسب معرف الفاتورة)
+  const [excludedIds, setExcludedIds] = useState<Record<number, boolean>>({});
+  const [hideExcluded, setHideExcluded] = useState(false);
 
   const queryFilters = useMemo<InvoiceProfitabilityFilters>(
     () => ({
@@ -156,6 +287,78 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
       return res.data;
     },
   });
+
+  const allInvoices = data?.invoices || [];
+
+  // الفواتير المشمولة في الحسبة فقط
+  const includedInvoices = useMemo(
+    () => allInvoices.filter((inv) => !excludedIds[inv.id]),
+    [allInvoices, excludedIds]
+  );
+
+  const excludedInViewCount = allInvoices.length - includedInvoices.length;
+
+  const displayedInvoices = useMemo(
+    () => (hideExcluded ? includedInvoices : allInvoices),
+    [allInvoices, includedInvoices, hideExcluded]
+  );
+
+  // إعادة حساب الإحصائيات والرسم البياني فوراً عند تحديد/إلغاء تحديد أي فاتورة
+  const stats = useMemo(() => {
+    if (excludedInViewCount === 0 && data?.stats) {
+      return data.stats;
+    }
+    return computeStatsFromInvoices(includedInvoices);
+  }, [excludedInViewCount, data?.stats, includedInvoices]);
+
+  const periodBreakdown = useMemo(() => {
+    if (excludedInViewCount === 0 && data?.period_breakdown) {
+      return data.period_breakdown;
+    }
+    return computePeriodBreakdown(includedInvoices);
+  }, [excludedInViewCount, data?.period_breakdown, includedInvoices]);
+
+  const allChecked = allInvoices.length > 0 && excludedInViewCount === 0;
+  const someChecked = includedInvoices.length > 0 && excludedInViewCount > 0;
+
+  const toggleInvoiceIncluded = (id: number) => {
+    setExcludedIds((prev) => {
+      const next = { ...prev };
+      if (next[id]) {
+        delete next[id];
+      } else {
+        next[id] = true;
+      }
+      return next;
+    });
+  };
+
+  const toggleAllIncluded = () => {
+    if (allChecked) {
+      // استثناء جميع الفواتير الحالية
+      setExcludedIds((prev) => {
+        const next = { ...prev };
+        for (const inv of allInvoices) {
+          next[inv.id] = true;
+        }
+        return next;
+      });
+    } else {
+      // تضمين جميع الفواتير الحالية
+      setExcludedIds((prev) => {
+        const next = { ...prev };
+        for (const inv of allInvoices) {
+          delete next[inv.id];
+        }
+        return next;
+      });
+    }
+  };
+
+  const clearExclusions = () => {
+    setExcludedIds({});
+    setHideExcluded(false);
+  };
 
   const handlePresetChange = (preset: TimePreset) => {
     setTimePreset(preset);
@@ -188,22 +391,27 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
     setIncludeArchived(false);
     setSortBy('invoice_date');
     setSortDir('desc');
+    setExcludedIds({});
+    setHideExcluded(false);
   };
 
   const handleExport = async () => {
+    const excludedList = Object.keys(excludedIds)
+      .filter((id) => excludedIds[Number(id)])
+      .join(',');
+
     await exportToExcel(
       (fmt, f) =>
         financialApi
           .export('invoices-profitability', fmt, f as InvoiceProfitabilityFilters)
           .then((r) => r.data as unknown as Blob),
       'invoices-profitability',
-      queryFilters as any
+      {
+        ...queryFilters,
+        ...(excludedList ? { excluded_ids: excludedList } : {}),
+      } as any
     );
   };
-
-  const stats = data?.stats;
-  const invoices = data?.invoices || [];
-  const periodBreakdown = data?.period_breakdown || [];
 
   const getMarginBadge = (margin: number, hasCost: boolean) => {
     if (!hasCost) {
@@ -249,7 +457,7 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                 فلاتر ربحية الفواتير
               </CardTitle>
               <CardDescription>
-                تصفية الفواتير حسب اليوم أو الأسبوع أو الشهر وحالة التكاليف والربحية
+                تصفية الفواتير حسب اليوم أو الأسبوع أو الشهر، مع إمكانية استثناء أي فاتورة من الحسبة عبر مربع التحديد
               </CardDescription>
             </div>
             <div className="flex items-center gap-2">
@@ -261,10 +469,10 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                 size="sm"
                 className="gap-2"
                 onClick={handleExport}
-                disabled={isExporting || invoices.length === 0}
+                disabled={isExporting || includedInvoices.length === 0}
               >
                 <Download className="h-4 w-4" />
-                تصدير Excel ({invoices.length})
+                تصدير Excel ({includedInvoices.length})
               </Button>
             </div>
           </div>
@@ -395,12 +603,48 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
         <ReportLoading type="full" />
       ) : (
         <>
+          {/* شريط تنبيه الاستثناءات عند استثناء أي فاتورة */}
+          {excludedInViewCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50/80 dark:border-amber-800 dark:bg-amber-950/40 px-4 py-3 text-sm">
+              <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                <span>
+                  تم استثناء <strong>{excludedInViewCount}</strong> فاتورة من الإحصائيات والرسوم والحسبة
+                  (المشمول حالياً: <strong>{includedInvoices.length}</strong> من أصل{' '}
+                  <strong>{allInvoices.length}</strong> فاتورة)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1.5"
+                  onClick={() => setHideExcluded((prev) => !prev)}
+                >
+                  {hideExcluded ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  {hideExcluded ? 'إظهار المستثناة' : 'إخفاء المستثناة'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  className="h-8 gap-1.5"
+                  onClick={clearExclusions}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  إعادة تضمين الكل
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* بطاقات الإحصائيات المهمة للقسم */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatsCard
               title="إجمالي الفواتير"
               value={formatCurrency(stats?.total_revenue || 0)}
-              subtitle={`${formatNumber(stats?.total_invoices || 0)} فاتورة • متوسط ${formatCurrency(
+              subtitle={`${formatNumber(stats?.total_invoices || 0)} فاتورة مشمولة • متوسط ${formatCurrency(
                 stats?.average_invoice_value || 0
               )}`}
               icon={<Receipt className="h-6 w-6" />}
@@ -426,7 +670,7 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
               title="نسبة الربح الإجمالية"
               value={`${(stats?.overall_profit_margin || 0).toFixed(1)}%`}
               subtitle={`للفواتير ذات التكلفة المسجلة: ${(stats?.with_cost_margin || 0).toFixed(1)}% (${
-                stats?.cost_coverage_rate || 0
+                stats?.cost_coverage_rate?.toFixed(0) || 0
               }% تغطية)`}
               icon={<Percent className="h-6 w-6" />}
               gradient="bg-gradient-to-br from-purple-500 to-pink-600"
@@ -561,6 +805,7 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                     : data?.filters?.group_by === 'yearly'
                     ? 'سنوي'
                     : 'شهري'}
+                  {excludedInViewCount > 0 ? ' • يتم استبعاد الفواتير غير المحددة تلقائياً' : ''}
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -584,23 +829,36 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <CardTitle>جدول ربحية وتكاليف الفواتير ({invoices.length})</CardTitle>
+                  <CardTitle>
+                    جدول ربحية وتكاليف الفواتير ({includedInvoices.length} مشمولة من {allInvoices.length})
+                  </CardTitle>
                   <CardDescription>
-                    اضغط على أي فاتورة لعرض تفاصيل تكاليف البنود والموردين داخلها
+                    أزل علامة الصح من مربع التحديد لاستثناء أي فاتورة من الحسبة فوراً، أو اضغط على الفاتورة لعرض تفاصيل بنودها وتكاليفها
                   </CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              {invoices.length === 0 ? (
+              {displayedInvoices.length === 0 ? (
                 <div className="p-10 text-center text-muted-foreground">
-                  لا توجد فواتير مطابقة للفلاتر المحددة
+                  {allInvoices.length === 0
+                    ? 'لا توجد فواتير مطابقة للفلاتر المحددة'
+                    : 'جميع الفواتير مستثناة ومخفية حالياً — اضغط «إعادة تضمين الكل» لإظهارها'}
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-muted/60 border-y">
                       <tr>
+                        <th className="p-3 text-center w-12" title="تضمين / استثناء الكل من الحسبة">
+                          <div className="flex items-center justify-center">
+                            <Checkbox
+                              checked={allChecked ? true : someChecked ? 'indeterminate' : false}
+                              onCheckedChange={toggleAllIncluded}
+                              aria-label="تضمين أو استثناء جميع الفواتير"
+                            />
+                          </div>
+                        </th>
                         <th className="p-3 text-right font-semibold">الفاتورة</th>
                         <th className="p-3 text-right font-semibold">
                           <button
@@ -668,8 +926,9 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                       </tr>
                     </thead>
                     <tbody className="divide-y">
-                      {invoices.map((inv) => {
+                      {displayedInvoices.map((inv) => {
                         const isExpanded = !!expandedIds[inv.id];
+                        const isExcluded = !!excludedIds[inv.id];
                         const hasCost = inv.total_cost > 0;
                         const statusCfg = invoiceStatusMap[inv.status] || {
                           label: inv.status,
@@ -679,8 +938,26 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                           <React.Fragment key={inv.id}>
                             <tr
                               onClick={() => toggleExpand(inv.id)}
-                              className="hover:bg-muted/40 cursor-pointer transition-colors"
+                              className={`cursor-pointer transition-colors ${
+                                isExcluded
+                                  ? 'opacity-45 bg-muted/30 hover:opacity-75'
+                                  : 'hover:bg-muted/40'
+                              }`}
                             >
+                              <td
+                                className="p-3 text-center"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                }}
+                              >
+                                <div className="flex items-center justify-center">
+                                  <Checkbox
+                                    checked={!isExcluded}
+                                    onCheckedChange={() => toggleInvoiceIncluded(inv.id)}
+                                    aria-label={`تضمين الفاتورة ${inv.invoice_number} في الحسبة`}
+                                  />
+                                </div>
+                              </td>
                               <td className="p-3 font-medium whitespace-nowrap">
                                 <div className="flex items-center gap-1.5">
                                   {isExpanded ? (
@@ -688,10 +965,17 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                                   ) : (
                                     <ChevronLeft className="h-4 w-4 text-muted-foreground" />
                                   )}
-                                  <span>{inv.invoice_number}</span>
+                                  <span className={isExcluded ? 'line-through' : ''}>
+                                    {inv.invoice_number}
+                                  </span>
                                   {inv.is_archived && (
                                     <Badge variant="outline" className="text-[10px]">
                                       مؤرشفة
+                                    </Badge>
+                                  )}
+                                  {isExcluded && (
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      مستثناة
                                     </Badge>
                                   )}
                                 </div>
@@ -708,7 +992,11 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                               <td className="p-3 text-center">
                                 <Badge variant={statusCfg.variant}>{statusCfg.label}</Badge>
                               </td>
-                              <td className="p-3 text-left font-semibold whitespace-nowrap">
+                              <td
+                                className={`p-3 text-left font-semibold whitespace-nowrap ${
+                                  isExcluded ? 'line-through' : ''
+                                }`}
+                              >
                                 {formatCurrency(inv.total)}
                                 {inv.discount > 0 && (
                                   <div className="text-[11px] text-muted-foreground">
@@ -716,8 +1004,18 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                                   </div>
                                 )}
                               </td>
-                              <td className="p-3 text-left whitespace-nowrap">
-                                <span className={hasCost ? 'text-amber-700 dark:text-amber-400 font-medium' : 'text-muted-foreground'}>
+                              <td
+                                className={`p-3 text-left whitespace-nowrap ${
+                                  isExcluded ? 'line-through' : ''
+                                }`}
+                              >
+                                <span
+                                  className={
+                                    hasCost
+                                      ? 'text-amber-700 dark:text-amber-400 font-medium'
+                                      : 'text-muted-foreground'
+                                  }
+                                >
                                   {formatCurrency(inv.total_cost)}
                                 </span>
                                 {hasCost && (
@@ -728,7 +1026,11 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                                   </div>
                                 )}
                               </td>
-                              <td className="p-3 text-left whitespace-nowrap">
+                              <td
+                                className={`p-3 text-left whitespace-nowrap ${
+                                  isExcluded ? 'line-through' : ''
+                                }`}
+                              >
                                 <span
                                   className={`font-bold flex items-center justify-end gap-1 ${
                                     inv.profit > 0
@@ -781,7 +1083,7 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                             {/* تفاصيل البنود والتكاليف عند التوسيع */}
                             {isExpanded && (
                               <tr className="bg-muted/25">
-                                <td colSpan={10} className="p-4">
+                                <td colSpan={11} className="p-4">
                                   <div className="space-y-3">
                                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-muted-foreground">
                                       <span>تفاصيل بنود وتكاليف الفاتورة {inv.invoice_number}</span>
@@ -812,7 +1114,9 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                                               </span>
                                               <span
                                                 className={
-                                                  item.profit >= 0 ? 'text-emerald-600 font-bold' : 'text-red-600 font-bold'
+                                                  item.profit >= 0
+                                                    ? 'text-emerald-600 font-bold'
+                                                    : 'text-red-600 font-bold'
                                                 }
                                               >
                                                 الربح: {formatCurrency(item.profit)} ({item.profit_margin.toFixed(1)}%)
@@ -853,8 +1157,9 @@ export const InvoicesProfitabilityTab: React.FC<InvoicesProfitabilityTabProps> =
                     </tbody>
                     <tfoot className="bg-muted/70 border-t-2 font-bold">
                       <tr>
-                        <td className="p-3" colSpan={4}>
-                          الإجمالي الكلي ({stats?.total_invoices || 0} فاتورة)
+                        <td className="p-3" colSpan={5}>
+                          الإجمالي المشمول في الحسبة ({stats?.total_invoices || 0} فاتورة
+                          {excludedInViewCount > 0 ? ` • مستثناة: ${excludedInViewCount}` : ''})
                         </td>
                         <td className="p-3 text-left whitespace-nowrap">
                           {formatCurrency(stats?.total_revenue || 0)}

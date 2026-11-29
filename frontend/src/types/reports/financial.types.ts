@@ -326,6 +326,7 @@ export interface InvoiceProfitabilityFilters {
   sort_by?: 'invoice_date' | 'total' | 'total_cost' | 'profit' | 'profit_margin' | 'remaining_amount';
   sort_dir?: 'asc' | 'desc';
   group_by?: 'auto' | 'daily' | 'weekly' | 'monthly';
+  excluded_ids?: string;
 }
 
 export interface InvoiceCostDetail {
@@ -354,6 +355,7 @@ export interface InvoiceProfitabilityItem {
   id: number;
   invoice_number: string;
   invoice_date: string;
+  period_key?: string | null;
   customer_id: number;
   customer_name: string;
   customer_phone?: string;
