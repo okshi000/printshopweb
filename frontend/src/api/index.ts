@@ -64,13 +64,22 @@ export const customersApi = {
 // Suppliers API
 export const suppliersApi = {
   list: (params?: Record<string, unknown>) => api.get('/suppliers', { params }),
+  statistics: (params?: Record<string, unknown>) => api.get('/suppliers/statistics', { params }),
+  export: (params?: Record<string, unknown>) =>
+    api.get('/suppliers/export', { params, responseType: 'blob' }),
   get: (id: number) => api.get(`/suppliers/${id}`),
   getById: (id: number) => api.get(`/suppliers/${id}`),
   create: (data: Record<string, unknown>) => api.post('/suppliers', data),
   update: (id: number, data: Record<string, unknown>) => api.put(`/suppliers/${id}`, data),
   delete: (id: number) => api.delete(`/suppliers/${id}`),
   addPayment: (id: number, data: Record<string, unknown>) => api.post(`/suppliers/${id}/payments`, data),
+  updatePayment: (id: number, paymentId: number, data: Record<string, unknown>) =>
+    api.put(`/suppliers/${id}/payments/${paymentId}`, data),
+  deletePayment: (id: number, paymentId: number) =>
+    api.delete(`/suppliers/${id}/payments/${paymentId}`),
   transactions: (id: number) => api.get(`/suppliers/${id}/transactions`),
+  exportStatement: (id: number) =>
+    api.get(`/suppliers/${id}/export`, { responseType: 'blob' }),
 };
 
 // Products API

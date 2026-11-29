@@ -411,7 +411,7 @@ class InvoiceController extends Controller
         $oldStatus = $invoice->status;
         $newStatus = $validated['status'];
 
-        DB::transaction(function () use ($invoice, $newStatus) {
+        DB::transaction(function () use ($invoice, $oldStatus, $newStatus) {
             $invoice->update(['status' => $newStatus]);
 
             // Sync with kanban cards if they exist
@@ -432,6 +432,19 @@ class InvoiceController extends Controller
                     'status' => $targetKanbanStatus,
                     'delivered_at' => null,
                 ]);
+            }
+
+            if ($oldStatus === 'cancelled' || $newStatus === 'cancelled') {
+                $supplierIds = $invoice->items()
+                    ->with('costs')
+                    ->get()
+                    ->flatMap(fn($item) => $item->costs->pluck('supplier_id'))
+                    ->unique()
+                    ->filter();
+
+                foreach ($supplierIds as $supplierId) {
+                    Supplier::find($supplierId)?->recalculateBalance();
+                }
             }
         });
 

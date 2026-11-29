@@ -41,9 +41,14 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
     Route::get('/customers/{customer}/transactions', [CustomerController::class, 'transactions']);
 
     // Suppliers
+    Route::get('/suppliers/statistics', [SupplierController::class, 'statistics']);
+    Route::get('/suppliers/export', [SupplierController::class, 'export']);
     Route::apiResource('suppliers', SupplierController::class);
     Route::post('/suppliers/{supplier}/payments', [SupplierController::class, 'addPayment']);
+    Route::put('/suppliers/{supplier}/payments/{payment}', [SupplierController::class, 'updatePayment']);
+    Route::delete('/suppliers/{supplier}/payments/{payment}', [SupplierController::class, 'deletePayment']);
     Route::get('/suppliers/{supplier}/transactions', [SupplierController::class, 'transactions']);
+    Route::get('/suppliers/{supplier}/export', [SupplierController::class, 'exportStatement']);
 
     // Categories
     Route::apiResource('categories', CategoryController::class);

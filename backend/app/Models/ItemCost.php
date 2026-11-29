@@ -44,15 +44,15 @@ class ItemCost extends Model
         static::saved(function (ItemCost $cost) {
             if ($cost->supplier_id && !$cost->is_internal) {
                 $invoice = Invoice::withoutGlobalScopes()->find($cost->invoiceItem?->invoice_id);
-                if ($invoice && !$invoice->is_proforma) {
-                    $cost->supplier->recalculateBalance();
+                if ($invoice && !$invoice->is_proforma && $invoice->status !== 'cancelled') {
+                    $cost->supplier?->recalculateBalance();
                 }
             }
         });
 
         static::deleted(function (ItemCost $cost) {
             if ($cost->supplier_id && !$cost->is_internal) {
-                $cost->supplier->recalculateBalance();
+                $cost->supplier?->recalculateBalance();
             }
         });
     }

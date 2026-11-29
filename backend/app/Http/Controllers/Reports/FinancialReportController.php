@@ -74,8 +74,10 @@ class FinancialReportController extends Controller
 
         $totalWithdrawals = (float) Withdrawal::whereBetween('withdrawal_date', [$startDate, $endDate])
             ->sum('amount');
-        $supplierPaymentsInPeriod = (float) SupplierPayment::whereBetween('created_at', [$rangeStart, $rangeEnd])
-            ->sum('amount');
+        $supplierPaymentsInPeriod = (float) SupplierPayment::whereBetween(
+            DB::raw('COALESCE(payment_date, DATE(created_at))'),
+            [$startDate, $endDate]
+        )->sum('amount');
 
         // الأرصدة النقدية الحالية المفصلة
         $cashBalance = CashBalance::getBalance();

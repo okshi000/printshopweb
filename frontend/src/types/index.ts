@@ -19,6 +19,7 @@ export interface Supplier {
   id: number;
   name: string;
   type: 'printer' | 'designer' | 'service' | 'material' | 'other';
+  type_label?: string;
   phone: string | null;
   email?: string | null;
   address: string | null;
@@ -27,8 +28,335 @@ export interface Supplier {
   total_purchases?: number;
   total_paid?: number;
   balance_due?: number;
+  payment_ratio?: number;
+  costs_count?: number;
+  invoices_count?: number;
+  customers_count?: number;
+  payments_count?: number;
+  last_cost_date?: string | null;
+  last_payment_date?: string | null;
+  active_costs?: number;
+  archived_costs?: number;
+  delivered_costs?: number;
+  pending_work_costs?: number;
+  costs_on_paid_invoices?: number;
+  costs_on_unpaid_invoices?: number;
   is_active: boolean;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface SupplierCostDetail {
+  id: number;
+  invoice_item_id: number;
+  invoice_id: number;
+  invoice_number: string;
+  invoice_date: string;
+  delivery_date?: string | null;
+  invoice_status: string;
+  is_archived: boolean;
+  invoice_total: number;
+  invoice_paid_amount: number;
+  invoice_remaining_amount: number;
+  invoice_payment_status: 'paid' | 'partial' | 'unpaid';
+  customer_id: number | null;
+  customer_name: string;
+  customer_phone?: string | null;
+  product_name: string;
+  item_description?: string | null;
+  quantity: number;
+  unit_price: number;
+  item_total_price: number;
+  item_total_cost: number;
+  item_profit: number;
+  cost_type: string;
+  amount: number;
+  notes?: string | null;
+  is_paid: boolean;
+  covered_amount: number;
+  uncovered_amount: number;
+  coverage_status: 'paid' | 'partial' | 'unpaid';
+  created_at: string;
+}
+
+export interface SupplierPaymentRecord {
+  id: number;
+  supplier_id: number;
+  amount: number;
+  payment_method: 'drawer' | 'vault' | 'bank' | 'cash' | string;
+  method_label?: string;
+  payment_date: string;
+  notes?: string | null;
+  settled_items?: number[];
+  created_at: string;
+}
+
+export interface SupplierInvoiceSummary {
+  invoice_id: number;
+  invoice_number: string;
+  invoice_date: string;
+  invoice_status: string;
+  is_archived: boolean;
+  customer_id: number | null;
+  customer_name: string;
+  invoice_total: number;
+  invoice_paid_amount: number;
+  invoice_remaining_amount: number;
+  invoice_payment_status: 'paid' | 'partial' | 'unpaid';
+  supplier_cost_total: number;
+  cost_share_percentage: number;
+  items_count: number;
+  cost_types: string[];
+  products: string[];
+  covered_amount: number;
+  uncovered_amount: number;
+  coverage_status: 'paid' | 'partial' | 'unpaid';
+  items: SupplierCostDetail[];
+}
+
+export interface SupplierLedgerRow {
+  uid: string;
+  id: number;
+  entry_type: 'cost' | 'payment';
+  date: string;
+  invoice_id: number | null;
+  invoice_number: string | null;
+  is_archived: boolean;
+  invoice_status: string | null;
+  customer_name: string | null;
+  product_name: string | null;
+  title: string;
+  subtitle: string;
+  debit: number;
+  credit: number;
+  running_balance: number;
+  payment_method: string | null;
+  method_label: string | null;
+  notes?: string | null;
+  coverage_status: string;
+  created_at: string;
+}
+
+export interface SupplierDetailedProfile extends Supplier {
+  costs: SupplierCostDetail[];
+  payments: SupplierPaymentRecord[];
+  invoices_summary: SupplierInvoiceSummary[];
+  cost_types_breakdown: {
+    cost_type: string;
+    amount: number;
+    count: number;
+    invoices_count: number;
+    covered_amount: number;
+    uncovered_amount: number;
+    percentage: number;
+  }[];
+  top_products: {
+    product_name: string;
+    amount: number;
+    count: number;
+    total_quantity: number;
+    percentage: number;
+  }[];
+  top_customers: {
+    customer_id: number | null;
+    customer_name: string;
+    invoices_count: number;
+    supplier_cost_total: number;
+    invoices_total: number;
+    percentage: number;
+  }[];
+  payments_by_method: {
+    method: string;
+    label: string;
+    amount: number;
+    count: number;
+    percentage: number;
+  }[];
+  monthly_activity: {
+    month: string;
+    label: string;
+    costs: number;
+    payments: number;
+    net: number;
+    costs_count: number;
+    payments_count: number;
+  }[];
+  ledger: SupplierLedgerRow[];
+  total_costs: number;
+  paid_amount: number;
+  remaining_amount: number;
+  payment_ratio: number;
+  analytics: {
+    invoices_count: number;
+    items_count: number;
+    payments_count: number;
+    customers_count: number;
+    uncovered_items_count: number;
+    covered_items_count: number;
+    linked_invoices_revenue: number;
+    supplier_share_of_revenue: number;
+    average_cost_per_item: number;
+    average_cost_per_invoice: number;
+    average_payment_amount: number;
+    active_costs: number;
+    archived_costs: number;
+    delivered_costs: number;
+    pending_work_costs: number;
+    costs_on_paid_invoices: number;
+    costs_on_unpaid_invoices: number;
+    last_cost_date: string | null;
+    last_payment_date: string | null;
+    first_activity_date: string | null;
+    unallocated_credit: number;
+  };
+  treasury_balances: {
+    drawer: number;
+    vault: number;
+    bank: number;
+    total: number;
+  };
+}
+
+export interface SupplierStatistics {
+  total_suppliers: number;
+  active_suppliers: number;
+  inactive_suppliers: number;
+  creditors_count: number;
+  settled_suppliers_count: number;
+  total_purchases: number;
+  total_paid: number;
+  total_debt: number;
+  overall_payment_rate: number;
+  total_cost_items: number;
+  total_linked_invoices: number;
+  total_payments_count: number;
+  total_linked_revenue: number;
+  average_cost_per_invoice: number;
+  average_debt_per_creditor: number;
+  periods: {
+    today_costs: number;
+    today_payments: number;
+    week_costs: number;
+    week_payments: number;
+    month_costs: number;
+    month_payments: number;
+    prev_month_costs: number;
+    prev_month_payments: number;
+    month_costs_growth: number;
+    month_payments_growth: number;
+    filtered_costs: number;
+    filtered_costs_count: number;
+    filtered_payments: number;
+    filtered_payments_count: number;
+  };
+  costs_status_breakdown: {
+    active_costs: number;
+    archived_costs: number;
+    delivered_costs: number;
+    in_progress_costs: number;
+    ready_costs: number;
+    new_costs: number;
+    costs_on_paid_invoices: number;
+    costs_on_partial_invoices: number;
+    costs_on_unpaid_invoices: number;
+  };
+  by_type: {
+    type: string;
+    label: string;
+    count: number;
+    purchases: number;
+    paid: number;
+    debt: number;
+    share_of_purchases: number;
+    share_of_debt: number;
+  }[];
+  payments_by_method: {
+    method: string;
+    label: string;
+    amount: number;
+    count: number;
+    percentage: number;
+  }[];
+  cost_types_breakdown: {
+    cost_type: string;
+    amount: number;
+    count: number;
+    suppliers_count: number;
+    invoices_count: number;
+    percentage: number;
+  }[];
+  top_creditors: {
+    id: number;
+    name: string;
+    type: string;
+    type_label: string;
+    phone: string | null;
+    total_debt: number;
+    total_purchases: number;
+    total_paid: number;
+    payment_ratio: number;
+    invoices_count: number;
+    costs_count: number;
+    percentage_of_debt: number;
+    last_cost_date: string | null;
+    last_payment_date: string | null;
+  }[];
+  top_by_volume: {
+    id: number;
+    name: string;
+    type: string;
+    type_label: string;
+    total_purchases: number;
+    total_paid: number;
+    total_debt: number;
+    payment_ratio: number;
+    invoices_count: number;
+    customers_count: number;
+    percentage_of_purchases: number;
+  }[];
+  monthly_trend: {
+    month: string;
+    label: string;
+    costs: number;
+    payments: number;
+    net_change: number;
+    costs_count: number;
+    payments_count: number;
+  }[];
+  recent_payments: {
+    id: number;
+    supplier_id: number;
+    supplier_name: string;
+    supplier_type_label: string;
+    amount: number;
+    payment_method: string;
+    method_label: string;
+    payment_date: string;
+    notes: string | null;
+    created_at: string;
+  }[];
+  recent_costs: {
+    id: number;
+    supplier_id: number;
+    supplier_name: string;
+    cost_type: string;
+    amount: number;
+    is_paid: boolean;
+    invoice_id: number;
+    invoice_number: string;
+    invoice_date: string;
+    invoice_status: string;
+    is_archived: boolean;
+    product_name: string;
+    customer_name: string | null;
+    created_at: string;
+  }[];
+  treasury_balances: {
+    drawer: number;
+    vault: number;
+    bank: number;
+    total: number;
+  };
 }
 
 export interface Category {

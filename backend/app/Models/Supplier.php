@@ -26,7 +26,26 @@ class Supplier extends Model
         'balance_due',
         'total_purchases',
         'total_paid',
+        'type_label',
     ];
+
+    public const TYPES = [
+        'printer' => 'مطبعة',
+        'designer' => 'مصمم',
+        'service' => 'خدمات',
+        'material' => 'مواد خام',
+        'other' => 'أخرى',
+    ];
+
+    public static function typeLabel(?string $type): string
+    {
+        return self::TYPES[$type] ?? 'أخرى';
+    }
+
+    public function getTypeLabelAttribute(): string
+    {
+        return static::typeLabel($this->type);
+    }
 
     public function costs(): HasMany
     {
@@ -38,6 +57,17 @@ class Supplier extends Model
         return $this->hasMany(SupplierPayment::class);
     }
 
+    public function validCostsQuery()
+    {
+        return $this->costs()
+            ->where('is_internal', false)
+            ->whereHas('invoiceItem.invoice', function ($q) {
+                $q->withoutGlobalScopes()
+                  ->where('invoices.is_proforma', false)
+                  ->where('invoices.status', '!=', 'cancelled');
+            });
+    }
+
     public function scopeActive($query)
     {
         return $query->where('is_active', true);
@@ -45,16 +75,11 @@ class Supplier extends Model
 
     public function recalculateBalance(): void
     {
-        // حساب التكاليف غير المدفوعة فقط للفواتير الفعلية (غير المبدئية)
-        $totalCosts = $this->costs()
-            ->where('is_paid', false)
-            ->whereHas('invoiceItem.invoice', function ($q) {
-                $q->withoutGlobalScopes()
-                  ->where('invoices.is_proforma', false);
-            })
-            ->sum('amount');
-        $totalPayments = $this->payments()->sum('amount');
-        $this->total_debt = $totalCosts - $totalPayments;
+        // إجمالي التكاليف الفعلية للمورد (الفواتير النهائية غير الملغاة، شاملة المؤرشفة)
+        // مطروحاً منها إجمالي المدفوعات المسجلة للمورد لضمان تطابق كشف الحساب وعدم ازدواج الخصم
+        $totalCosts = (float) $this->validCostsQuery()->sum('amount');
+        $totalPayments = (float) $this->payments()->sum('amount');
+        $this->total_debt = round($totalCosts - $totalPayments, 2);
         $this->save();
     }
 
@@ -66,17 +91,19 @@ class Supplier extends Model
 
     public function getTotalPurchasesAttribute(): float
     {
-        return (float) $this->costs()
-            ->where('is_paid', false)
-            ->whereHas('invoiceItem.invoice', function ($q) {
-                $q->withoutGlobalScopes()
-                  ->where('invoices.is_proforma', false);
-            })
-            ->sum('amount');
+        if (array_key_exists('computed_total_purchases', $this->attributes)) {
+            return (float) $this->attributes['computed_total_purchases'];
+        }
+
+        return (float) $this->validCostsQuery()->sum('amount');
     }
 
     public function getTotalPaidAttribute(): float
     {
+        if (array_key_exists('payments_sum_amount', $this->attributes)) {
+            return (float) ($this->attributes['payments_sum_amount'] ?? 0);
+        }
+
         return (float) $this->payments()->sum('amount');
     }
 }
