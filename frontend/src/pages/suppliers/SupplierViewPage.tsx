@@ -54,7 +54,8 @@ interface Payment {
 interface SupplierCost {
   id: number
   invoice_number: string
-  invoice_id: number
+  invoice_id: number | null
+  is_archived?: boolean
   cost_type: string
   amount: number
   created_at: string
@@ -254,8 +255,21 @@ export default function SupplierViewPage() {
                     </TableHeader>
                     <TableBody>
                       {supplier.costs?.map((cost) => (
-                        <TableRow key={cost.id} className="cursor-pointer hover:bg-muted/50" onClick={() => navigate(`/invoices/${cost.invoice_id}`)}>
-                          <TableCell className="font-medium">#{cost.invoice_number}</TableCell>
+                        <TableRow 
+                          key={cost.id} 
+                          className={cost.invoice_id ? "cursor-pointer hover:bg-muted/50" : ""} 
+                          onClick={() => cost.invoice_id && navigate(`/invoices/${cost.invoice_id}`)}
+                        >
+                          <TableCell className="font-medium">
+                            <span className="flex items-center gap-1.5">
+                              {cost.invoice_number !== 'غير محدد' ? `#${cost.invoice_number}` : 'غير محدد'}
+                              {cost.is_archived && (
+                                <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">
+                                  مؤرشفة
+                                </Badge>
+                              )}
+                            </span>
+                          </TableCell>
                           <TableCell>{cost.cost_type}</TableCell>
                           <TableCell>{formatDate(cost.created_at, 'dd/MM/yyyy')}</TableCell>
                           <TableCell className="text-left font-medium">{formatCurrency(cost.amount)}</TableCell>

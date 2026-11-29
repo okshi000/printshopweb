@@ -45,12 +45,11 @@ class Supplier extends Model
 
     public function recalculateBalance(): void
     {
-        // حساب التكاليف غير المدفوعة فقط للفواتير غير المؤرشفة وغير المبدئية
+        // حساب التكاليف غير المدفوعة فقط للفواتير الفعلية (غير المبدئية)
         $totalCosts = $this->costs()
             ->where('is_paid', false)
             ->whereHas('invoiceItem.invoice', function ($q) {
                 $q->withoutGlobalScopes()
-                  ->where('invoices.is_archived', false)
                   ->where('invoices.is_proforma', false);
             })
             ->sum('amount');
@@ -71,7 +70,6 @@ class Supplier extends Model
             ->where('is_paid', false)
             ->whereHas('invoiceItem.invoice', function ($q) {
                 $q->withoutGlobalScopes()
-                  ->where('invoices.is_archived', false)
                   ->where('invoices.is_proforma', false);
             })
             ->sum('amount');

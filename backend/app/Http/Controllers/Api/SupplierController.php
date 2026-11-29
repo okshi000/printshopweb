@@ -61,16 +61,26 @@ class SupplierController extends Controller
 
     public function show(Supplier $supplier): JsonResponse
     {
-        // جلب التكاليف غير المدفوعة مع تفاصيل الفواتير
+        // جلب التكاليف غير المدفوعة مع تفاصيل الفواتير (بما فيها المؤرشفة)
         $costs = $supplier->costs()
             ->where('is_paid', false)
-            ->with(['invoiceItem.invoice:id,invoice_number'])
+            ->whereHas('invoiceItem.invoice', function ($q) {
+                $q->withoutGlobalScopes()
+                  ->where('invoices.is_proforma', false);
+            })
+            ->with(['invoiceItem' => function ($q) {
+                $q->with(['invoice' => function ($iq) {
+                    $iq->withoutGlobalScopes();
+                }]);
+            }])
             ->get()
             ->map(function ($cost) {
+                $invoice = $cost->invoiceItem?->invoice;
                 return [
                     'id' => $cost->id,
-                    'invoice_id' => $cost->invoiceItem->invoice->id ?? null,
-                    'invoice_number' => $cost->invoiceItem->invoice->invoice_number ?? 'غير محدد',
+                    'invoice_id' => $invoice?->id,
+                    'invoice_number' => $invoice?->invoice_number ?? 'غير محدد',
+                    'is_archived' => (bool) ($invoice?->is_archived ?? false),
                     'cost_type' => $cost->cost_type,
                     'amount' => $cost->amount,
                     'created_at' => $cost->created_at,
@@ -81,8 +91,14 @@ class SupplierController extends Controller
             $q->latest()->limit(10);
         }]);
         
-        // حساب الإجماليات
-        $totalCosts = $supplier->costs()->where('is_paid', false)->sum('amount');
+        // حساب الإجماليات المتطابقة مع رصيد المورد
+        $totalCosts = $supplier->costs()
+            ->where('is_paid', false)
+            ->whereHas('invoiceItem.invoice', function ($q) {
+                $q->withoutGlobalScopes()
+                  ->where('invoices.is_proforma', false);
+            })
+            ->sum('amount');
         $paidAmount = $supplier->payments()->sum('amount');
         $remainingAmount = $totalCosts - $paidAmount;
 
@@ -169,15 +185,25 @@ class SupplierController extends Controller
             });
 
         $costs = $supplier->costs()
-            ->with(['invoiceItem.invoice:id,invoice_number'])
             ->where('is_paid', false)
+            ->whereHas('invoiceItem.invoice', function ($q) {
+                $q->withoutGlobalScopes()
+                  ->where('invoices.is_proforma', false);
+            })
+            ->with(['invoiceItem' => function ($q) {
+                $q->with(['invoice' => function ($iq) {
+                    $iq->withoutGlobalScopes();
+                }]);
+            }])
             ->get()
             ->map(function ($cost) {
+                $invoice = $cost->invoiceItem?->invoice;
                 return [
                     'id' => $cost->id,
                     'type' => 'cost',
-                    'invoice_id' => $cost->invoiceItem->invoice->id ?? null,
-                    'invoice_number' => $cost->invoiceItem->invoice->invoice_number ?? 'غير محدد',
+                    'invoice_id' => $invoice?->id,
+                    'invoice_number' => $invoice?->invoice_number ?? 'غير محدد',
+                    'is_archived' => (bool) ($invoice?->is_archived ?? false),
                     'description' => $cost->cost_type,
                     'amount' => $cost->amount,
                     'created_at' => $cost->created_at,

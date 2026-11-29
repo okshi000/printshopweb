@@ -44,7 +44,7 @@ class ItemCost extends Model
         static::saved(function (ItemCost $cost) {
             if ($cost->supplier_id && !$cost->is_internal) {
                 $invoice = Invoice::withoutGlobalScopes()->find($cost->invoiceItem?->invoice_id);
-                if ($invoice && !$invoice->is_proforma && !$invoice->is_archived) {
+                if ($invoice && !$invoice->is_proforma) {
                     $cost->supplier->recalculateBalance();
                 }
             }
