@@ -793,6 +793,288 @@ class FinancialReportController extends Controller
     }
 
     /**
+     * تقرير ربحية الفواتير التفصيلي (كل فاتورة وتكاليفها وصافي ربحها ونسبتها)
+     */
+    public function invoicesProfitability(Request $request)
+    {
+        if (!$request->user()->hasPermissionTo('invoices.view_costs')) {
+            return response()->json(['message' => 'غير مصرح لك بعرض تكاليف وأرباح الفواتير'], 403);
+        }
+
+        $allTime = $request->boolean('all_time', false);
+        $startDate = $request->input('start_date', Carbon::now()->startOfMonth()->format('Y-m-d'));
+        $endDate = $request->input('end_date', Carbon::now()->format('Y-m-d'));
+        $search = trim((string) $request->input('search', ''));
+        $status = $request->input('status', 'all');
+        $paymentStatus = $request->input('payment_status', 'all');
+        $profitStatus = $request->input('profit_status', 'all');
+        $customerId = $request->input('customer_id');
+        $includeArchived = $request->boolean('include_archived', false);
+        $sortBy = $request->input('sort_by', 'invoice_date');
+        $sortDir = strtolower((string) $request->input('sort_dir', 'desc')) === 'asc' ? 'asc' : 'desc';
+        $groupBy = $request->input('group_by', 'auto'); // auto, daily, weekly, monthly
+
+        $query = $includeArchived ? Invoice::withArchived() : Invoice::query();
+        $query->with(['customer:id,name,phone', 'items.costs.supplier:id,name'])
+            ->where('status', '!=', 'cancelled');
+
+        if (!$allTime && $startDate && $endDate) {
+            $query->whereBetween('invoice_date', [$startDate, $endDate]);
+        }
+
+        if ($status && $status !== 'all') {
+            $query->where('status', $status);
+        }
+
+        if ($customerId) {
+            $query->where('customer_id', $customerId);
+        }
+
+        if ($search !== '') {
+            $query->where(function ($q) use ($search) {
+                $q->where('invoice_number', 'like', "%{$search}%")
+                  ->orWhereHas('customer', function ($cq) use ($search) {
+                      $cq->where('name', 'like', "%{$search}%")
+                         ->orWhere('phone', 'like', "%{$search}%");
+                  });
+            });
+        }
+
+        if ($paymentStatus === 'paid') {
+            $query->where('remaining_amount', '<=', 0)->where('total', '>', 0);
+        } elseif ($paymentStatus === 'partial') {
+            $query->where('paid_amount', '>', 0)->where('remaining_amount', '>', 0);
+        } elseif ($paymentStatus === 'unpaid') {
+            $query->where('paid_amount', '<=', 0)->where('remaining_amount', '>', 0);
+        }
+
+        $invoices = $query->orderByDesc('invoice_date')->orderByDesc('id')->get();
+
+        // تحويل كل فاتورة إلى سجل ربحي مفصل
+        $mapped = $invoices->map(function ($inv) {
+            $total = (float) $inv->total;
+            $subtotal = (float) $inv->subtotal;
+            $discount = (float) $inv->discount;
+            $cost = (float) $inv->total_cost;
+            $profit = $total - $cost;
+            $margin = $total > 0 ? round(($profit / $total) * 100, 2) : 0.0;
+            $paid = (float) $inv->paid_amount;
+            $remaining = (float) $inv->remaining_amount;
+
+            $internalCost = 0.0;
+            $externalCost = 0.0;
+
+            $itemsBreakdown = $inv->items->map(function ($item) use (&$internalCost, &$externalCost) {
+                $itemTotal = (float) $item->total_price;
+                $itemCost = (float) $item->total_cost;
+                $itemProfit = $itemTotal - $itemCost;
+                $itemMargin = $itemTotal > 0 ? round(($itemProfit / $itemTotal) * 100, 2) : 0.0;
+
+                $costs = $item->costs->map(function ($c) use (&$internalCost, &$externalCost) {
+                    $amt = (float) $c->amount;
+                    if ($c->is_internal) {
+                        $internalCost += $amt;
+                    } else {
+                        $externalCost += $amt;
+                    }
+                    return [
+                        'id' => $c->id,
+                        'cost_type' => $c->cost_type ?: 'تكلفة',
+                        'amount' => $amt,
+                        'is_internal' => (bool) $c->is_internal,
+                        'supplier_name' => $c->supplier?->name,
+                        'is_paid' => (bool) $c->is_paid,
+                        'notes' => $c->notes,
+                    ];
+                })->values();
+
+                return [
+                    'id' => $item->id,
+                    'product_name' => $item->product_name,
+                    'quantity' => (float) $item->quantity,
+                    'unit_price' => (float) $item->unit_price,
+                    'total_price' => $itemTotal,
+                    'total_cost' => $itemCost,
+                    'profit' => $itemProfit,
+                    'profit_margin' => $itemMargin,
+                    'costs' => $costs,
+                ];
+            })->values();
+
+            $payStatus = 'unpaid';
+            if ($remaining <= 0 && $total > 0) {
+                $payStatus = 'paid';
+            } elseif ($paid > 0 && $remaining > 0) {
+                $payStatus = 'partial';
+            }
+
+            return [
+                'id' => $inv->id,
+                'invoice_number' => $inv->invoice_number,
+                'invoice_date' => $inv->invoice_date?->format('Y-m-d'),
+                'customer_id' => $inv->customer_id,
+                'customer_name' => $inv->customer?->name ?? 'عميل نقدي',
+                'customer_phone' => $inv->customer?->phone ?? '',
+                'status' => $inv->status,
+                'is_archived' => (bool) $inv->is_archived,
+                'subtotal' => $subtotal,
+                'discount' => $discount,
+                'total' => $total,
+                'total_cost' => $cost,
+                'internal_cost' => round($internalCost, 2),
+                'external_cost' => round($externalCost, 2),
+                'profit' => round($profit, 2),
+                'profit_margin' => $margin,
+                'paid_amount' => $paid,
+                'remaining_amount' => $remaining,
+                'payment_status' => $payStatus,
+                'items_count' => $itemsBreakdown->count(),
+                'items_breakdown' => $itemsBreakdown,
+            ];
+        });
+
+        // فلترة حسب حالة الربحية
+        if ($profitStatus === 'profitable') {
+            $mapped = $mapped->filter(fn($r) => $r['profit'] > 0 && $r['total_cost'] > 0);
+        } elseif ($profitStatus === 'loss') {
+            $mapped = $mapped->filter(fn($r) => $r['profit'] <= 0 && $r['total_cost'] > 0);
+        } elseif ($profitStatus === 'zero_cost') {
+            $mapped = $mapped->filter(fn($r) => $r['total_cost'] <= 0);
+        } elseif ($profitStatus === 'high_margin') {
+            $mapped = $mapped->filter(fn($r) => $r['total_cost'] > 0 && $r['profit_margin'] >= 30);
+        } elseif ($profitStatus === 'low_margin') {
+            $mapped = $mapped->filter(fn($r) => $r['total_cost'] > 0 && $r['profit'] > 0 && $r['profit_margin'] < 20);
+        }
+
+        // الترتيب
+        $allowedSorts = ['invoice_date', 'total', 'total_cost', 'profit', 'profit_margin', 'remaining_amount'];
+        $sortKey = in_array($sortBy, $allowedSorts, true) ? $sortBy : 'invoice_date';
+        $sorted = ($sortDir === 'asc'
+            ? $mapped->sortBy($sortKey)
+            : $mapped->sortByDesc($sortKey)
+        )->values();
+
+        // حساب الإحصائيات الشاملة للفواتير المصفّاة
+        $totalInvoices = $sorted->count();
+        $totalRevenue = round((float) $sorted->sum('total'), 2);
+        $totalSubtotal = round((float) $sorted->sum('subtotal'), 2);
+        $totalDiscounts = round((float) $sorted->sum('discount'), 2);
+        $totalCosts = round((float) $sorted->sum('total_cost'), 2);
+        $totalInternalCosts = round((float) $sorted->sum('internal_cost'), 2);
+        $totalExternalCosts = round((float) $sorted->sum('external_cost'), 2);
+        $totalProfit = round((float) $sorted->sum('profit'), 2);
+        $totalPaid = round((float) $sorted->sum('paid_amount'), 2);
+        $totalRemaining = round((float) $sorted->sum('remaining_amount'), 2);
+
+        $overallMargin = $totalRevenue > 0 ? round(($totalProfit / $totalRevenue) * 100, 2) : 0.0;
+        $avgProfitPerInvoice = $totalInvoices > 0 ? round($totalProfit / $totalInvoices, 2) : 0.0;
+        $avgInvoiceValue = $totalInvoices > 0 ? round($totalRevenue / $totalInvoices, 2) : 0.0;
+
+        $withCost = $sorted->filter(fn($r) => $r['total_cost'] > 0);
+        $withCostCount = $withCost->count();
+        $costCoverageRate = $totalInvoices > 0 ? round(($withCostCount / $totalInvoices) * 100, 2) : 0.0;
+        $withCostRevenue = (float) $withCost->sum('total');
+        $withCostProfit = (float) $withCost->sum('profit');
+        $withCostMargin = $withCostRevenue > 0 ? round(($withCostProfit / $withCostRevenue) * 100, 2) : 0.0;
+
+        $profitableCount = $sorted->filter(fn($r) => $r['profit'] > 0)->count();
+        $lossCount = $sorted->filter(fn($r) => $r['profit'] < 0)->count();
+        $zeroCostCount = $sorted->filter(fn($r) => $r['total_cost'] <= 0)->count();
+        $highMarginCount = $withCost->filter(fn($r) => $r['profit_margin'] >= 30)->count();
+        $lowMarginCount = $withCost->filter(fn($r) => $r['profit'] >= 0 && $r['profit_margin'] < 20)->count();
+
+        $highestProfitInv = $sorted->sortByDesc('profit')->first();
+        $highestMarginInv = $withCost->filter(fn($r) => $r['total'] > 0)->sortByDesc('profit_margin')->first();
+        $lowestProfitInv = $withCost->sortBy('profit')->first();
+
+        $pickHighlight = fn(?array $inv) => $inv ? [
+            'id' => $inv['id'],
+            'invoice_number' => $inv['invoice_number'],
+            'customer_name' => $inv['customer_name'],
+            'invoice_date' => $inv['invoice_date'],
+            'total' => $inv['total'],
+            'total_cost' => $inv['total_cost'],
+            'profit' => $inv['profit'],
+            'profit_margin' => $inv['profit_margin'],
+        ] : null;
+
+        // تجميع زمني للرسم البياني (يومي / أسبوعي / شهري)
+        $effectiveGroup = $groupBy;
+        if ($effectiveGroup === 'auto') {
+            if ($allTime) {
+                $effectiveGroup = 'monthly';
+            } else {
+                $daysSpan = Carbon::parse($startDate)->diffInDays(Carbon::parse($endDate)) + 1;
+                $effectiveGroup = $daysSpan <= 45 ? 'daily' : ($daysSpan <= 120 ? 'weekly' : 'monthly');
+            }
+        }
+
+        $periodBreakdown = $sorted
+            ->filter(fn($r) => !empty($r['invoice_date']))
+            ->groupBy(function ($r) use ($effectiveGroup) {
+                $dt = Carbon::parse($r['invoice_date']);
+                return match ($effectiveGroup) {
+                    'daily' => $dt->format('Y-m-d'),
+                    'weekly' => $dt->startOfWeek()->format('Y-m-d'),
+                    'yearly' => $dt->format('Y'),
+                    default => $dt->format('Y-m'),
+                };
+            })
+            ->map(function ($group, $periodKey) {
+                $rev = round((float) $group->sum('total'), 2);
+                $cost = round((float) $group->sum('total_cost'), 2);
+                $prof = round((float) $group->sum('profit'), 2);
+                return [
+                    'period' => (string) $periodKey,
+                    'invoices_count' => $group->count(),
+                    'revenue' => $rev,
+                    'cost' => $cost,
+                    'profit' => $prof,
+                    'margin' => $rev > 0 ? round(($prof / $rev) * 100, 2) : 0.0,
+                ];
+            })
+            ->sortBy('period')
+            ->values();
+
+        return response()->json([
+            'filters' => [
+                'all_time' => $allTime,
+                'start_date' => $allTime ? null : $startDate,
+                'end_date' => $allTime ? null : $endDate,
+                'group_by' => $effectiveGroup,
+            ],
+            'stats' => [
+                'total_invoices' => $totalInvoices,
+                'total_revenue' => $totalRevenue,
+                'total_subtotal' => $totalSubtotal,
+                'total_discounts' => $totalDiscounts,
+                'total_costs' => $totalCosts,
+                'total_internal_costs' => $totalInternalCosts,
+                'total_external_costs' => $totalExternalCosts,
+                'total_profit' => $totalProfit,
+                'overall_profit_margin' => $overallMargin,
+                'with_cost_margin' => $withCostMargin,
+                'with_cost_count' => $withCostCount,
+                'cost_coverage_rate' => $costCoverageRate,
+                'average_profit_per_invoice' => $avgProfitPerInvoice,
+                'average_invoice_value' => $avgInvoiceValue,
+                'total_paid' => $totalPaid,
+                'total_remaining' => $totalRemaining,
+                'profitable_count' => $profitableCount,
+                'loss_count' => $lossCount,
+                'zero_cost_count' => $zeroCostCount,
+                'high_margin_count' => $highMarginCount,
+                'low_margin_count' => $lowMarginCount,
+                'highest_profit_invoice' => $pickHighlight($highestProfitInv),
+                'highest_margin_invoice' => $pickHighlight($highestMarginInv),
+                'lowest_profit_invoice' => $pickHighlight($lowestProfitInv),
+            ],
+            'period_breakdown' => $periodBreakdown,
+            'invoices' => $sorted,
+        ]);
+    }
+
+    /**
      * تصدير التقرير بصيغة CSV متوافقة مع Excel
      */
     public function export(Request $request, string $type, ?string $format = null)
@@ -842,6 +1124,46 @@ class FinancialReportController extends Controller
                 $rows[] = ['الالتزامات', 'مستحقات الموردين', $bs['liabilities']['current']['payables'] ?? 0];
                 $rows[] = ['الالتزامات', 'إجمالي الالتزامات', $bs['liabilities']['total'] ?? 0];
                 $rows[] = ['حقوق الملكية', 'صافي حقوق الملكية', $bs['equity']['total'] ?? 0];
+            }
+        } elseif ($type === 'invoices-profitability') {
+            $profRes = $this->invoicesProfitability($request);
+            if ($profRes->getStatusCode() !== 200) {
+                return $profRes;
+            }
+            $data = $profRes->getData(true);
+            $headers = [
+                'رقم الفاتورة',
+                'التاريخ',
+                'العميل',
+                'الحالة',
+                'الإجمالي قبل الخصم',
+                'الخصم',
+                'الإجمالي الكلي',
+                'التكاليف الداخلية',
+                'التكاليف الخارجية',
+                'إجمالي التكاليف',
+                'صافي الربح',
+                'نسبة الربح %',
+                'المدفوع',
+                'المتبقي',
+            ];
+            foreach (($data['invoices'] ?? []) as $inv) {
+                $rows[] = [
+                    $inv['invoice_number'],
+                    $inv['invoice_date'],
+                    $inv['customer_name'],
+                    $inv['status'],
+                    $inv['subtotal'],
+                    $inv['discount'],
+                    $inv['total'],
+                    $inv['internal_cost'],
+                    $inv['external_cost'],
+                    $inv['total_cost'],
+                    $inv['profit'],
+                    $inv['profit_margin'],
+                    $inv['paid_amount'],
+                    $inv['remaining_amount'],
+                ];
             }
         } else {
             $headers = ['الفترة', 'الإيرادات', 'المحصّل', 'عدد الفواتير', 'تكلفة المبيعات', 'إجمالي الربح', 'المصروفات', 'صافي الربح'];

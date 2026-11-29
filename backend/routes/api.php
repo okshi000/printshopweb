@@ -159,6 +159,7 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
             Route::get('/income-statement', [\App\Http\Controllers\Reports\FinancialReportController::class, 'incomeStatement']);
             Route::get('/balance-sheet', [\App\Http\Controllers\Reports\FinancialReportController::class, 'balanceSheet']);
             Route::get('/kpis', [\App\Http\Controllers\Reports\FinancialReportController::class, 'kpis']);
+            Route::get('/invoices-profitability', [\App\Http\Controllers\Reports\FinancialReportController::class, 'invoicesProfitability']);
             Route::get('/export/{type}/{format?}', [\App\Http\Controllers\Reports\FinancialReportController::class, 'export']);
         });
         // Sales Reports - تقارير المبيعات

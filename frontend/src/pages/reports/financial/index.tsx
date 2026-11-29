@@ -52,6 +52,7 @@ import { useReportFilters, useReportExport } from '@/hooks/reports';
 import { financialApi } from '@/api/reports/financial.api';
 import { CHART_COLOR_ARRAY } from '@/types/reports/common.types';
 import { formatCurrency, formatNumber, fadeInUp, staggerContainer } from '@/lib/utils';
+import { InvoicesProfitabilityTab } from './InvoicesProfitabilityTab';
 
 type ChartGranularity = 'auto' | 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 
@@ -535,6 +536,12 @@ export const FinancialReportsPage: React.FC = () => {
                   <BarChart3 className="h-4 w-4" />
                   نظرة عامة
                 </TabsTrigger>
+                {hasCostAccess && (
+                  <TabsTrigger value="invoices-profitability" className="gap-2">
+                    <Receipt className="h-4 w-4" />
+                    ربحية الفواتير
+                  </TabsTrigger>
+                )}
                 <TabsTrigger value="income-statement" className="gap-2">
                   <FileText className="h-4 w-4" />
                   قائمة الدخل
@@ -727,6 +734,16 @@ export const FinancialReportsPage: React.FC = () => {
                   </Card>
                 </div>
               </TabsContent>
+
+              {/* ================= ربحية الفواتير ================= */}
+              {hasCostAccess && (
+                <TabsContent value="invoices-profitability" className="space-y-6">
+                  <InvoicesProfitabilityTab
+                    initialStartDate={filters.start_date}
+                    initialEndDate={filters.end_date}
+                  />
+                </TabsContent>
+              )}
 
               {/* ================= 2. قائمة الدخل ================= */}
               <TabsContent value="income-statement" className="space-y-6">

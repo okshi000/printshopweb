@@ -312,3 +312,124 @@ export interface FinancialChartData {
     profit: number[];
   };
 }
+
+// فلاتر ربحية الفواتير
+export interface InvoiceProfitabilityFilters {
+  all_time?: boolean;
+  start_date?: string;
+  end_date?: string;
+  search?: string;
+  status?: string;
+  payment_status?: 'all' | 'paid' | 'partial' | 'unpaid';
+  profit_status?: 'all' | 'profitable' | 'loss' | 'zero_cost' | 'high_margin' | 'low_margin';
+  include_archived?: boolean;
+  sort_by?: 'invoice_date' | 'total' | 'total_cost' | 'profit' | 'profit_margin' | 'remaining_amount';
+  sort_dir?: 'asc' | 'desc';
+  group_by?: 'auto' | 'daily' | 'weekly' | 'monthly';
+}
+
+export interface InvoiceCostDetail {
+  id: number;
+  cost_type: string;
+  amount: number;
+  is_internal: boolean;
+  supplier_name?: string | null;
+  is_paid: boolean;
+  notes?: string | null;
+}
+
+export interface InvoiceItemBreakdown {
+  id: number;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  total_price: number;
+  total_cost: number;
+  profit: number;
+  profit_margin: number;
+  costs: InvoiceCostDetail[];
+}
+
+export interface InvoiceProfitabilityItem {
+  id: number;
+  invoice_number: string;
+  invoice_date: string;
+  customer_id: number;
+  customer_name: string;
+  customer_phone?: string;
+  status: string;
+  is_archived: boolean;
+  subtotal: number;
+  discount: number;
+  total: number;
+  total_cost: number;
+  internal_cost: number;
+  external_cost: number;
+  profit: number;
+  profit_margin: number;
+  paid_amount: number;
+  remaining_amount: number;
+  payment_status: 'paid' | 'partial' | 'unpaid';
+  items_count: number;
+  items_breakdown: InvoiceItemBreakdown[];
+}
+
+export interface InvoiceProfitabilityHighlight {
+  id: number;
+  invoice_number: string;
+  customer_name: string;
+  invoice_date: string;
+  total: number;
+  total_cost: number;
+  profit: number;
+  profit_margin: number;
+}
+
+export interface InvoiceProfitabilityStats {
+  total_invoices: number;
+  total_revenue: number;
+  total_subtotal: number;
+  total_discounts: number;
+  total_costs: number;
+  total_internal_costs: number;
+  total_external_costs: number;
+  total_profit: number;
+  overall_profit_margin: number;
+  with_cost_margin: number;
+  with_cost_count: number;
+  cost_coverage_rate: number;
+  average_profit_per_invoice: number;
+  average_invoice_value: number;
+  total_paid: number;
+  total_remaining: number;
+  profitable_count: number;
+  loss_count: number;
+  zero_cost_count: number;
+  high_margin_count: number;
+  low_margin_count: number;
+  highest_profit_invoice: InvoiceProfitabilityHighlight | null;
+  highest_margin_invoice: InvoiceProfitabilityHighlight | null;
+  lowest_profit_invoice: InvoiceProfitabilityHighlight | null;
+}
+
+export interface InvoiceProfitabilityPeriodRow {
+  period: string;
+  invoices_count: number;
+  revenue: number;
+  cost: number;
+  profit: number;
+  margin: number;
+}
+
+export interface InvoiceProfitabilityResponse {
+  filters: {
+    all_time: boolean;
+    start_date: string | null;
+    end_date: string | null;
+    group_by: string;
+  };
+  stats: InvoiceProfitabilityStats;
+  period_breakdown: InvoiceProfitabilityPeriodRow[];
+  invoices: InvoiceProfitabilityItem[];
+}
+

@@ -10,6 +10,8 @@ import type {
   IncomeStatement,
   BalanceSheet,
   FinancialKPIs,
+  InvoiceProfitabilityFilters,
+  InvoiceProfitabilityResponse,
 } from '@/types/reports/financial.types';
 
 const BASE_URL = '/reports/financial';
@@ -58,12 +60,18 @@ export const financialApi = {
     api.get<FinancialKPIs>(`${BASE_URL}/kpis`, { params: filters }),
 
   /**
+   * الحصول على تقرير ربحية وتكاليف الفواتير التفصيلي
+   */
+  getInvoicesProfitability: (filters?: InvoiceProfitabilityFilters) =>
+    api.get<InvoiceProfitabilityResponse>(`${BASE_URL}/invoices-profitability`, { params: filters }),
+
+  /**
    * تصدير التقرير المالي
    */
   export: (
-    type: 'summary' | 'profit-loss' | 'income-statement' | 'balance-sheet',
+    type: 'summary' | 'profit-loss' | 'income-statement' | 'balance-sheet' | 'invoices-profitability',
     format: 'pdf' | 'excel',
-    filters?: ReportFilters
+    filters?: ReportFilters | InvoiceProfitabilityFilters
   ) =>
     api.get(`${BASE_URL}/export/${type}`, {
       params: { format, ...filters },
