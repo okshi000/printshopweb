@@ -870,7 +870,7 @@ class FinancialReportController extends Controller
         $invoices = $query->orderByDesc('invoice_date')->orderByDesc('id')->get();
 
         // تحويل كل فاتورة إلى سجل ربحي مفصل
-        $mapped = $invoices->map(function ($inv) {
+        $mapped = $invoices->map(function ($inv) use ($effectiveGroup) {
             $total = (float) $inv->total;
             $subtotal = (float) $inv->subtotal;
             $discount = (float) $inv->discount;
