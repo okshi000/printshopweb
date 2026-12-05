@@ -94,6 +94,7 @@ Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
 
     // Cash Management
     Route::get('/cash/balance', [CashController::class, 'balance']);
+    Route::get('/cash/movements/export', [CashController::class, 'exportMovements']);
     Route::get('/cash/movements', [CashController::class, 'movements']);
     Route::post('/cash/transfer', [CashController::class, 'transfer']);
     Route::post('/cash/set-initial', [CashController::class, 'setInitial']);

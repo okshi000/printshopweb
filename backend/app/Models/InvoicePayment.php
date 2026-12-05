@@ -28,7 +28,7 @@ class InvoicePayment extends Model
 
     protected static function booted(): void
     {
-        static::saved(function (InvoicePayment $payment) {
+        static::created(function (InvoicePayment $payment) {
             $payment->invoice->recalculateTotals();
             
             $method = $payment->payment_method ?: 'drawer';

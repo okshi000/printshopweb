@@ -525,6 +525,21 @@ export interface Withdrawal {
   user?: User;
 }
 
+export interface CashAccountSnapshot {
+  drawer: number;
+  vault: number;
+  bank: number;
+  total: number;
+}
+
+export interface CashLedgerReconciliation {
+  is_synced: boolean;
+  expected: CashAccountSnapshot;
+  actual: CashAccountSnapshot;
+  diff: CashAccountSnapshot;
+  movements_count: number;
+}
+
 export interface CashBalance {
   drawer_balance?: number;
   vault_balance?: number;
@@ -533,6 +548,9 @@ export interface CashBalance {
   total_balance: number;
   open_custodies_total?: number;
   open_custodies_count?: number;
+  today_in?: number;
+  today_out?: number;
+  ledger_reconciliation?: CashLedgerReconciliation;
   cash?: number;
   bank?: number;
 }
@@ -544,6 +562,17 @@ export interface CashMovement {
   source: string;
   destination: string | null;
   amount: number;
+  drawer_before?: number | null;
+  vault_before?: number | null;
+  bank_before?: number | null;
+  drawer_after?: number | null;
+  vault_after?: number | null;
+  bank_after?: number | null;
+  balances?: {
+    before: CashAccountSnapshot;
+    after: CashAccountSnapshot;
+    delta: CashAccountSnapshot;
+  };
   reference_type: string | null;
   reference_id: number | null;
   description: string | null;

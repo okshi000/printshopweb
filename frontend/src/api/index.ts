@@ -156,6 +156,8 @@ export const withdrawalsApi = {
 export const cashApi = {
   balance: () => api.get('/cash/balance'),
   movements: (params?: Record<string, unknown>) => api.get('/cash/movements', { params }),
+  exportMovements: (params?: Record<string, unknown>) =>
+    api.get('/cash/movements/export', { params, responseType: 'blob' }),
   transfer: (data: Record<string, unknown>) => api.post('/cash/transfer', data),
   setInitial: (data: Record<string, unknown>) => api.post('/cash/set-initial', data),
   adjust: (data: Record<string, unknown>) => api.post('/cash/adjust', data),

@@ -28,6 +28,11 @@ import {
   ShieldCheck,
   Inbox,
   UserCheck,
+  Search,
+  Download,
+  RotateCcw,
+  Eye,
+  AlertTriangle,
 } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -122,6 +127,87 @@ const getSourceBadgeColor = (source: string) => {
   }
 }
 
+const normalizeSourceKey = (source?: string | null): 'drawer' | 'vault' | 'bank' => {
+  if (!source || source === 'cash' || source === 'drawer') return 'drawer'
+  if (source === 'vault') return 'vault'
+  if (source === 'bank') return 'bank'
+  return 'drawer'
+}
+
+const getEffectiveMovementType = (m: CashMovement, labels: Record<string, { label: string; color: string }>) => {
+  if (m.reference_type && labels[m.reference_type]) {
+    if (m.reference_type === 'custody') {
+      return m.movement_type
+    }
+    return m.reference_type
+  }
+  return m.movement_type
+}
+
+const formatSignedDelta = (delta: number) => {
+  const absFormatted = formatCurrency(Math.abs(delta))
+  return delta > 0 ? `+${absFormatted}` : `-${absFormatted}`
+}
+
+const BalanceBeforeAfterCell = ({
+  before,
+  after,
+  delta,
+}: {
+  before?: number
+  after?: number
+  delta?: number
+}) => {
+  if (before === undefined || after === undefined) {
+    return <span className="text-xs text-muted-foreground">-</span>
+  }
+  const changed = Math.abs(delta ?? 0) > 0.005
+  const isPositive = (delta ?? 0) > 0
+
+  return (
+    <div
+      className={cn(
+        'rounded-md px-2 py-1 text-[11px] font-mono leading-tight whitespace-nowrap transition-colors',
+        changed
+          ? isPositive
+            ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/60'
+            : 'bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-800/60'
+          : 'text-muted-foreground'
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+        <span>قبل:</span>
+        <span>{formatCurrency(before)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-2 mt-0.5">
+        <span className="text-[10px] text-muted-foreground">بعد:</span>
+        <span
+          className={cn(
+            'font-bold',
+            changed
+              ? isPositive
+                ? 'text-emerald-700 dark:text-emerald-300'
+                : 'text-rose-700 dark:text-rose-300'
+              : 'text-foreground/80'
+          )}
+        >
+          {formatCurrency(after)}
+        </span>
+      </div>
+      {changed && delta !== undefined && (
+        <div
+          className={cn(
+            'text-[10px] font-semibold mt-0.5 text-left',
+            isPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+          )}
+        >
+          ({formatSignedDelta(delta)})
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function CashPage() {
   const queryClient = useQueryClient()
   
@@ -145,6 +231,18 @@ export default function CashPage() {
   const [sourceFilter, setSourceFilter] = useState('all')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
+  const [movementSearch, setMovementSearch] = useState('')
+  const [debouncedMovementSearch, setDebouncedMovementSearch] = useState('')
+  const [inspectingMovement, setInspectingMovement] = useState<CashMovement | null>(null)
+  const [isExportingMovements, setIsExportingMovements] = useState(false)
+
+  const handleMovementSearchChange = (value: string) => {
+    setMovementSearch(value)
+    setTimeout(() => {
+      setDebouncedMovementSearch(value)
+      setMovementsPage(1)
+    }, 250)
+  }
 
   // ==================== Queries ====================
   const { data: balance, isLoading: balanceLoading, error: balanceError } = useQuery({
@@ -156,13 +254,14 @@ export default function CashPage() {
   })
 
   const { data: movements, isLoading: movementsLoading, error: movementsError } = useQuery({
-    queryKey: ['cash', 'movements', movementsPage, typeFilter, sourceFilter, dateFrom, dateTo],
+    queryKey: ['cash', 'movements', movementsPage, typeFilter, sourceFilter, dateFrom, dateTo, debouncedMovementSearch],
     queryFn: async () => {
-      const params: any = { page: movementsPage, per_page: 12 }
+      const params: any = { page: movementsPage, per_page: 15 }
       if (typeFilter && typeFilter !== 'all') params.movement_type = typeFilter
       if (sourceFilter && sourceFilter !== 'all') params.source = sourceFilter
       if (dateFrom) params.date_from = dateFrom
       if (dateTo) params.date_to = dateTo
+      if (debouncedMovementSearch.trim()) params.search = debouncedMovementSearch.trim()
       const res = await cashApi.movements(params)
       return res.data
     },
@@ -326,6 +425,43 @@ export default function CashPage() {
     settleCustodyMutation.mutate(formData)
   }
 
+  const handleResetMovementFilters = () => {
+    setTypeFilter('all')
+    setSourceFilter('all')
+    setDateFrom('')
+    setDateTo('')
+    setMovementSearch('')
+    setDebouncedMovementSearch('')
+    setMovementsPage(1)
+  }
+
+  const handleExportMovements = async () => {
+    try {
+      setIsExportingMovements(true)
+      const params: Record<string, unknown> = {}
+      if (typeFilter && typeFilter !== 'all') params.movement_type = typeFilter
+      if (sourceFilter && sourceFilter !== 'all') params.source = sourceFilter
+      if (dateFrom) params.date_from = dateFrom
+      if (dateTo) params.date_to = dateTo
+      if (debouncedMovementSearch.trim()) params.search = debouncedMovementSearch.trim()
+      const res = await cashApi.exportMovements(params)
+      const blob = res.data instanceof Blob ? res.data : new Blob([res.data as BlobPart])
+      const url = window.URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `cash-movements-${new Date().toISOString().split('T')[0]}.csv`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      window.URL.revokeObjectURL(url)
+      toast.success('تم تصدير سجل الحركات بالأرصدة قبل وبعد بنجاح')
+    } catch {
+      toast.error('فشل تصدير سجل الحركات')
+    } finally {
+      setIsExportingMovements(false)
+    }
+  }
+
   // ==================== Calculated Values ====================
   const drawerBalance = parseFloat(String(balance?.drawer_balance ?? balance?.cash_balance ?? 0)) || 0
   const vaultBalance = parseFloat(String(balance?.vault_balance ?? 0)) || 0
@@ -333,23 +469,29 @@ export default function CashPage() {
   const totalBalance = parseFloat(String(balance?.total_balance ?? 0)) || (drawerBalance + vaultBalance + bankBalance)
   const openCustodiesTotal = parseFloat(String(balance?.open_custodies_total ?? custodiesData?.summary?.open_total ?? 0)) || 0
   const openCustodiesCount = parseInt(String(balance?.open_custodies_count ?? custodiesData?.summary?.open_count ?? 0)) || 0
+  const ledgerReconciliation = movements?.ledger_reconciliation ?? balance?.ledger_reconciliation
 
   const incomeTypes = ['income', 'initial', 'invoice_payment', 'debt_repayment', 'custody_return']
-  const expenseTypesList = ['expense', 'withdrawal', 'supplier_payment', 'debt_created', 'custody_out']
 
   const today = new Date().toISOString().split('T')[0]
   const todayMovements = movements?.data?.filter((m: CashMovement) => {
     const date = new Date(m.created_at || m.movement_date || '').toISOString().split('T')[0]
     return date === today
   }) || []
-  
-  const todayIn = todayMovements
-    .filter((m: CashMovement) => incomeTypes.includes(m.type || m.movement_type))
-    .reduce((sum: number, m: CashMovement) => sum + Math.abs(parseFloat(String(m.amount))), 0)
-  
-  const todayOut = todayMovements
-    .filter((m: CashMovement) => expenseTypesList.includes(m.type || m.movement_type))
-    .reduce((sum: number, m: CashMovement) => sum + Math.abs(parseFloat(String(m.amount))), 0)
+
+  const todayIn =
+    balance?.today_in !== undefined
+      ? Number(balance.today_in)
+      : todayMovements
+          .filter((m: CashMovement) => incomeTypes.includes(m.type || m.movement_type))
+          .reduce((sum: number, m: CashMovement) => sum + Math.abs(parseFloat(String(m.amount))), 0)
+
+  const todayOut =
+    balance?.today_out !== undefined
+      ? Number(balance.today_out)
+      : todayMovements
+          .filter((m: CashMovement) => !incomeTypes.includes(m.type || m.movement_type) && m.movement_type !== 'transfer')
+          .reduce((sum: number, m: CashMovement) => sum + Math.abs(parseFloat(String(m.amount))), 0)
 
   const typeLabels: Record<string, { label: string; color: string }> = {
     initial: { label: 'رصيد افتتاحي', color: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300' },
@@ -697,29 +839,53 @@ export default function CashPage() {
                 ) : (
                   <div className="space-y-2">
                     {movements?.data?.slice(0, 6).map((m: CashMovement) => {
-                      const typeInfo = typeLabels[m.movement_type] || { label: m.movement_type, color: 'bg-muted' }
-                      const isIncome = incomeTypes.includes(m.movement_type)
+                      const effectiveType = getEffectiveMovementType(m, typeLabels)
+                      const typeInfo = typeLabels[effectiveType] || { label: m.movement_type, color: 'bg-muted' }
+                      const isTransfer = m.movement_type === 'transfer'
+                      const isIncome = !isTransfer && ((m.balances?.delta?.total ?? 0) > 0 || (incomeTypes.includes(m.movement_type) && Number(m.amount) >= 0))
+                      const srcKey = normalizeSourceKey(m.source)
+                      const srcBefore = m.balances?.before?.[srcKey]
+                      const srcAfter = m.balances?.after?.[srcKey]
+
                       return (
-                        <div key={m.id} className="flex items-center justify-between p-2.5 rounded-lg border text-xs">
+                        <div
+                          key={m.id}
+                          onClick={() => setInspectingMovement(m)}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-lg border text-xs hover:bg-muted/40 cursor-pointer transition-colors"
+                        >
                           <div className="flex items-center gap-2.5">
                             <div className={cn(
-                              'p-1.5 rounded-md',
-                              isIncome ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400' : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
+                              'p-1.5 rounded-md shrink-0',
+                              isTransfer
+                                ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-400'
+                                : isIncome
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                                  : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-400'
                             )}>
-                              {isIncome ? <ArrowDownRight className="h-3.5 w-3.5" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
+                              {isTransfer ? <ArrowLeftRight className="h-3.5 w-3.5" /> : isIncome ? <ArrowDownRight className="h-3.5 w-3.5" /> : <ArrowUpRight className="h-3.5 w-3.5" />}
                             </div>
                             <div>
                               <p className="font-semibold text-foreground">{m.description || typeInfo.label}</p>
-                              <p className="text-[11px] text-muted-foreground">{formatDateTime(m.movement_date || m.created_at || '')}</p>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground mt-0.5">
+                                <span>{formatDateTime(m.movement_date || m.created_at || '')}</span>
+                                {srcBefore !== undefined && srcAfter !== undefined && (
+                                  <span className="font-mono bg-muted/60 px-1.5 py-0.2 rounded text-[10px]">
+                                    {getSourceLabel(m.source)}: {formatCurrency(srcBefore)} ⬅️ {formatCurrency(srcAfter)}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                          <div className="text-left flex items-center gap-2">
+                          <div className="text-left flex items-center gap-2 shrink-0">
                             <Badge variant="outline" className={cn('text-[10px]', getSourceBadgeColor(m.source))}>
                               {getSourceLabel(m.source)}
                               {m.destination && ` ⬅️ ${getSourceLabel(m.destination)}`}
                             </Badge>
-                            <span className={cn('font-bold text-sm', isIncome ? 'text-emerald-600' : 'text-red-600')}>
-                              {isIncome ? '+' : '-'}{formatCurrency(Math.abs(m.amount))}
+                            <span className={cn(
+                              'font-bold text-sm font-mono',
+                              isTransfer ? 'text-indigo-600' : isIncome ? 'text-emerald-600' : 'text-red-600'
+                            )}>
+                              {!isTransfer && (isIncome ? '+' : '-')}{formatCurrency(Math.abs(m.amount))}
                             </span>
                           </div>
                         </div>
@@ -927,23 +1093,85 @@ export default function CashPage() {
         </motion.div>
       )}
 
-      {/* Tab 3: Detailed Movements Table */}
+      {/* Tab 3: Detailed Movements Table with Before & After Balances */}
       {activeTab === 'movements' && (
-        <motion.div variants={fadeInUp}>
+        <motion.div variants={fadeInUp} className="space-y-4">
+          {/* Ledger Reconciliation Audit Banner */}
+          {ledgerReconciliation && (
+            <div
+              className={cn(
+                'rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm',
+                ledgerReconciliation.is_synced
+                  ? 'border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200'
+                  : 'border-amber-400 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+              )}
+            >
+              <div className="flex items-start gap-2.5">
+                {ledgerReconciliation.is_synced ? (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                )}
+                <div>
+                  <p className="font-semibold">
+                    {ledgerReconciliation.is_synced
+                      ? `سجل الحركات (${ledgerReconciliation.movements_count} حركة) متطابق 100% مع الأرصدة الحالية للصناديق`
+                      : 'تنبيه تدقيق: يوجد فارق بين مجموع سجل الحركات والأرصدة الحالية المسجلة'}
+                  </p>
+                  {!ledgerReconciliation.is_synced && (
+                    <p className="text-xs mt-1 font-mono">
+                      الفارق — الدرج: {formatCurrency(ledgerReconciliation.diff.drawer)} | الخزينة: {formatCurrency(ledgerReconciliation.diff.vault)} | المصرف: {formatCurrency(ledgerReconciliation.diff.bank)} | الإجمالي: {formatCurrency(ledgerReconciliation.diff.total)}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleExportMovements}
+                disabled={isExportingMovements}
+                className="shrink-0 gap-1.5 bg-background"
+              >
+                {isExportingMovements ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                تصدير السجل بالأرصدة CSV
+              </Button>
+            </div>
+          )}
+
           <Card className="shadow-sm">
             <CardHeader className="pb-3">
-              <CardTitle className="text-lg">سجل الحركات المالية المفصل</CardTitle>
-              <CardDescription>
-                تتبع كافة حركات الإيرادات، المصروفات، التحويلات الداخلية، وصرف العُهد وإرجاعها
-              </CardDescription>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-lg">سجل الحركات المالية المفصل (مع الأرصدة قبل وبعد كل حركة)</CardTitle>
+                  <CardDescription>
+                    يعرض رصيد درج المكتب، الخزينة الرئيسية، حساب المصرف، والإجمالي الكلي قبل وبعد تنفيذ كل حركة مباشرة لسهولة المراجعة واكتشاف أي خطأ إدخال
+                  </CardDescription>
+                </div>
+                <Button variant="ghost" size="sm" onClick={handleResetMovementFilters} className="gap-1.5 text-xs shrink-0">
+                  <RotateCcw className="h-3.5 w-3.5" /> إعادة ضبط الفلاتر
+                </Button>
+              </div>
             </CardHeader>
-            <CardContent>
-              {/* Search Filters */}
-              <div className="mb-6 grid gap-4 md:grid-cols-4">
-                <div className="space-y-2">
-                  <Label>نوع الحركة</Label>
+            <CardContent className="space-y-4">
+              {/* Search & Filters */}
+              <div className="grid gap-3 md:grid-cols-5">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">بحث في البيان أو المبلغ</Label>
+                  <div className="relative">
+                    <Search className="absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                    <Input
+                      placeholder="بيان / رقم فاتورة / مبلغ..."
+                      value={movementSearch}
+                      onChange={(e) => handleMovementSearchChange(e.target.value)}
+                      className="pr-8 h-9 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs">نوع الحركة</Label>
                   <Select value={typeFilter} onValueChange={(v) => { setTypeFilter(v); setMovementsPage(1) }}>
-                    <SelectTrigger>
+                    <SelectTrigger className="h-9 text-xs">
                       <SelectValue placeholder="جميع الأنواع" />
                     </SelectTrigger>
                     <SelectContent>
@@ -956,15 +1184,16 @@ export default function CashPage() {
                       <SelectItem value="supplier_payment">دفعة مورد</SelectItem>
                       <SelectItem value="withdrawal">سحب شخصي</SelectItem>
                       <SelectItem value="debt_repayment">سداد دين</SelectItem>
+                      <SelectItem value="debt_created">سلفة / دين</SelectItem>
                       <SelectItem value="initial">رصيد افتتاحي</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
 
-                <div className="space-y-2">
-                  <Label>الحساب / الخزينة</Label>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">الحساب / الخزينة</Label>
                   <Select value={sourceFilter} onValueChange={(v) => { setSourceFilter(v); setMovementsPage(1) }}>
-                    <SelectTrigger>
+                    <SelectTrigger className="h-9 text-xs">
                       <SelectValue placeholder="جميع الحسابات" />
                     </SelectTrigger>
                     <SelectContent>
@@ -976,24 +1205,67 @@ export default function CashPage() {
                   </Select>
                 </div>
 
-                <div className="space-y-2">
-                  <Label>من تاريخ</Label>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">من تاريخ</Label>
                   <Input
                     type="date"
                     value={dateFrom}
                     onChange={(e) => { setDateFrom(e.target.value); setMovementsPage(1) }}
+                    className="h-9 text-xs"
                   />
                 </div>
 
-                <div className="space-y-2">
-                  <Label>إلى تاريخ</Label>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">إلى تاريخ</Label>
                   <Input
                     type="date"
                     value={dateTo}
                     onChange={(e) => { setDateTo(e.target.value); setMovementsPage(1) }}
+                    className="h-9 text-xs"
                   />
                 </div>
               </div>
+
+              {/* Filtered Summary Strip */}
+              {movements?.filtered_summary && (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-muted/40 border text-xs">
+                  <span>
+                    عدد الحركات المطابقة: <strong className="text-foreground">{movements.filtered_summary.count}</strong>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span>
+                      إجمالي الوارد:{' '}
+                      <strong className="font-mono text-emerald-600">
+                        +{formatCurrency(movements.filtered_summary.total_inflows)}
+                      </strong>
+                    </span>
+                    <span>
+                      إجمالي الصادر:{' '}
+                      <strong className="font-mono text-rose-600">
+                        -{formatCurrency(movements.filtered_summary.total_outflows)}
+                      </strong>
+                    </span>
+                    <span>
+                      التحويلات الداخلية:{' '}
+                      <strong className="font-mono text-indigo-600">
+                        {formatCurrency(movements.filtered_summary.total_transfers)}
+                      </strong>
+                    </span>
+                    <span>
+                      صافي التغير:{' '}
+                      <strong
+                        className={cn(
+                          'font-mono',
+                          movements.filtered_summary.net_change >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        )}
+                      >
+                        {movements.filtered_summary.net_change >= 0 ? '+' : ''}
+                        {formatCurrency(movements.filtered_summary.net_change)}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {movementsLoading ? (
                 <div className="flex h-40 items-center justify-center">
@@ -1005,58 +1277,116 @@ export default function CashPage() {
                   <p>لا توجد حركات مالية مطابقة للفلاتر</p>
                 </div>
               ) : (
-                <div className="rounded-lg border overflow-hidden">
+                <div className="rounded-lg border overflow-x-auto">
                   <Table>
                     <TableHeader>
-                      <TableRow className="bg-muted/30">
-                        <TableHead>التاريخ والوقت</TableHead>
-                        <TableHead>نوع الحركة</TableHead>
-                        <TableHead>الحساب / المصدر</TableHead>
-                        <TableHead>البيان / الوصف</TableHead>
-                        <TableHead className="text-left">المبلغ</TableHead>
+                      <TableRow className="bg-muted/40">
+                        <TableHead className="whitespace-nowrap">التاريخ والنوع</TableHead>
+                        <TableHead>البيان والحساب</TableHead>
+                        <TableHead className="text-left whitespace-nowrap">قيمة الحركة</TableHead>
+                        <TableHead className="min-w-[130px]">درج المكتب (قبل / بعد)</TableHead>
+                        <TableHead className="min-w-[130px]">الخزينة (قبل / بعد)</TableHead>
+                        <TableHead className="min-w-[130px]">المصرف (قبل / بعد)</TableHead>
+                        <TableHead className="min-w-[135px]">الإجمالي الكلي (قبل / بعد)</TableHead>
+                        <TableHead className="w-10 text-center">تفاصيل</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {movements?.data?.map((m: CashMovement) => {
-                        const typeInfo = typeLabels[m.movement_type] || { label: m.movement_type, color: 'bg-muted' }
-                        const isIncome = incomeTypes.includes(m.movement_type)
+                        const effectiveType = getEffectiveMovementType(m, typeLabels)
+                        const typeInfo = typeLabels[effectiveType] || { label: m.movement_type, color: 'bg-muted' }
                         const isTransfer = m.movement_type === 'transfer'
+                        const netDelta = m.balances?.delta?.total ?? 0
+                        const isIncome = !isTransfer && (netDelta > 0 || (incomeTypes.includes(m.movement_type) && Number(m.amount) >= 0))
 
                         return (
-                          <TableRow key={m.id}>
-                            <TableCell className="text-xs text-muted-foreground font-mono">
-                              {formatDateTime(m.movement_date || m.created_at || '')}
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant="outline" className={cn('text-xs font-semibold', typeInfo.color)}>
-                                {typeInfo.label}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <div className="flex items-center gap-1.5 text-xs">
-                                <Badge variant="outline" className={getSourceBadgeColor(m.source)}>
-                                  {getSourceLabel(m.source)}
+                          <TableRow key={m.id} className="hover:bg-muted/30 align-top">
+                            <TableCell className="whitespace-nowrap">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground font-mono">
+                                  <span className="text-foreground/70 font-semibold">#{m.id}</span>
+                                  <span>•</span>
+                                  <span>{formatDateTime(m.movement_date || m.created_at || '')}</span>
+                                </div>
+                                <Badge variant="outline" className={cn('text-[11px] font-semibold', typeInfo.color)}>
+                                  {typeInfo.label}
                                 </Badge>
-                                {m.destination && (
-                                  <>
-                                    <span className="text-muted-foreground">⬅️</span>
-                                    <Badge variant="outline" className={getSourceBadgeColor(m.destination)}>
-                                      {getSourceLabel(m.destination)}
-                                    </Badge>
-                                  </>
-                                )}
                               </div>
                             </TableCell>
-                            <TableCell className="text-sm font-medium">
-                              {m.description || typeInfo.label}
+
+                            <TableCell className="min-w-[180px] max-w-[260px]">
+                              <div className="space-y-1">
+                                <p className="text-xs sm:text-sm font-medium leading-snug">
+                                  {m.description || typeInfo.label}
+                                </p>
+                                <div className="flex items-center gap-1 text-[11px] flex-wrap">
+                                  <Badge variant="outline" className={cn('text-[10px] py-0 h-5', getSourceBadgeColor(m.source))}>
+                                    {getSourceLabel(m.source)}
+                                  </Badge>
+                                  {m.destination && (
+                                    <>
+                                      <span className="text-muted-foreground">⬅️</span>
+                                      <Badge variant="outline" className={cn('text-[10px] py-0 h-5', getSourceBadgeColor(m.destination))}>
+                                        {getSourceLabel(m.destination)}
+                                      </Badge>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
                             </TableCell>
-                            <TableCell className="text-left font-bold text-base">
+
+                            <TableCell className="text-left font-bold text-sm font-mono whitespace-nowrap">
                               <span className={cn(
                                 isTransfer ? 'text-indigo-600 dark:text-indigo-400' : (isIncome ? 'text-emerald-600' : 'text-red-600')
                               )}>
-                                {!isTransfer && (isIncome ? '+' : '-')}
+                                {isTransfer ? '⇄ ' : (isIncome ? '+' : '-')}
                                 {formatCurrency(Math.abs(m.amount))}
                               </span>
+                            </TableCell>
+
+                            <TableCell>
+                              <BalanceBeforeAfterCell
+                                before={m.balances?.before.drawer}
+                                after={m.balances?.after.drawer}
+                                delta={m.balances?.delta.drawer}
+                              />
+                            </TableCell>
+
+                            <TableCell>
+                              <BalanceBeforeAfterCell
+                                before={m.balances?.before.vault}
+                                after={m.balances?.after.vault}
+                                delta={m.balances?.delta.vault}
+                              />
+                            </TableCell>
+
+                            <TableCell>
+                              <BalanceBeforeAfterCell
+                                before={m.balances?.before.bank}
+                                after={m.balances?.after.bank}
+                                delta={m.balances?.delta.bank}
+                              />
+                            </TableCell>
+
+                            <TableCell>
+                              <BalanceBeforeAfterCell
+                                before={m.balances?.before.total}
+                                after={m.balances?.after.total}
+                                delta={m.balances?.delta.total}
+                              />
+                            </TableCell>
+
+                            <TableCell className="text-center">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-muted-foreground hover:text-primary"
+                                onClick={() => setInspectingMovement(m)}
+                                title="عرض مقارنة الأرصدة قبل وبعد بالتفصيل"
+                              >
+                                <Eye className="h-4 w-4" />
+                              </Button>
                             </TableCell>
                           </TableRow>
                         )
@@ -1563,6 +1893,138 @@ export default function CashPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* 6. Modal: تفاصيل الأرصدة قبل وبعد الحركة */}
+      <Dialog
+        open={!!inspectingMovement}
+        onOpenChange={(open) => {
+          if (!open) setInspectingMovement(null)
+        }}
+      >
+        <DialogContent className="max-w-lg" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <RefreshCw className="h-5 w-5 text-primary" />
+              مقارنة الأرصدة للحركة #{inspectingMovement?.id}
+            </DialogTitle>
+            <DialogDescription>
+              {inspectingMovement && formatDateTime(inspectingMovement.movement_date || inspectingMovement.created_at || '')}
+            </DialogDescription>
+          </DialogHeader>
+
+          {inspectingMovement && (() => {
+            const effectiveType = getEffectiveMovementType(inspectingMovement, typeLabels)
+            const typeInfo = typeLabels[effectiveType] || { label: inspectingMovement.movement_type, color: 'bg-muted' }
+            const before = inspectingMovement.balances?.before
+            const after = inspectingMovement.balances?.after
+            const delta = inspectingMovement.balances?.delta
+
+            const accountRows = [
+              { key: 'drawer' as const, label: 'درج المكتب', icon: Inbox, color: 'text-emerald-600' },
+              { key: 'vault' as const, label: 'الخزينة الرئيسية', icon: ShieldCheck, color: 'text-purple-600' },
+              { key: 'bank' as const, label: 'حساب المصرف', icon: Building2, color: 'text-blue-600' },
+              { key: 'total' as const, label: 'الإجمالي الكلي للسيولة', icon: Wallet, color: 'text-foreground font-bold', isTotal: true },
+            ]
+
+            return (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-xl bg-muted/40 border space-y-2 text-xs sm:text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Badge variant="outline" className={cn('text-xs font-semibold', typeInfo.color)}>
+                      {typeInfo.label}
+                    </Badge>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="outline" className={getSourceBadgeColor(inspectingMovement.source)}>
+                        {getSourceLabel(inspectingMovement.source)}
+                      </Badge>
+                      {inspectingMovement.destination && (
+                        <>
+                          <span className="text-muted-foreground">⬅️</span>
+                          <Badge variant="outline" className={getSourceBadgeColor(inspectingMovement.destination)}>
+                            {getSourceLabel(inspectingMovement.destination)}
+                          </Badge>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <p className="font-medium text-foreground">
+                    {inspectingMovement.description || typeInfo.label}
+                  </p>
+                  <div className="flex items-center justify-between pt-1 border-t text-xs">
+                    <span className="text-muted-foreground">قيمة الحركة المسجلة:</span>
+                    <span className="font-mono font-bold text-base">
+                      {formatCurrency(Math.abs(inspectingMovement.amount))}
+                    </span>
+                  </div>
+                </div>
+
+                {before && after && delta ? (
+                  <div className="rounded-xl border overflow-hidden">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="bg-muted/40">
+                          <TableHead>الحساب / الصندوق</TableHead>
+                          <TableHead className="text-left">قبل الحركة</TableHead>
+                          <TableHead className="text-left">التغير</TableHead>
+                          <TableHead className="text-left">بعد الحركة</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {accountRows.map((row) => {
+                          const dVal = delta[row.key]
+                          const changed = Math.abs(dVal) > 0.005
+                          const IconComp = row.icon
+                          return (
+                            <TableRow
+                              key={row.key}
+                              className={cn(
+                                row.isTotal ? 'bg-muted/30 font-bold border-t-2' : '',
+                                !row.isTotal && changed ? 'bg-primary/5' : ''
+                              )}
+                            >
+                              <TableCell>
+                                <span className={cn('flex items-center gap-1.5 text-xs sm:text-sm', row.color)}>
+                                  <IconComp className="h-4 w-4 shrink-0" />
+                                  {row.label}
+                                </span>
+                              </TableCell>
+                              <TableCell className="text-left font-mono text-xs sm:text-sm text-muted-foreground">
+                                {formatCurrency(before[row.key])}
+                              </TableCell>
+                              <TableCell className="text-left font-mono text-xs sm:text-sm font-semibold">
+                                {changed ? (
+                                  <span className={dVal > 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                                    {formatSignedDelta(dVal)}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground">0.00</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-left font-mono text-xs sm:text-sm font-bold text-foreground">
+                                {formatCurrency(after[row.key])}
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                ) : (
+                  <p className="text-center text-sm text-muted-foreground py-4">
+                    لا تتوفر لقطة أرصدة لهذه الحركة
+                  </p>
+                )}
+
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setInspectingMovement(null)}>
+                    إغلاق
+                  </Button>
+                </DialogFooter>
+              </div>
+            )
+          })()}
         </DialogContent>
       </Dialog>
     </motion.div>
