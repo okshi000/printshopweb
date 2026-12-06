@@ -105,6 +105,8 @@ class UserController extends Controller
             $user->email = $request->email;
         }
 
+        $passwordOrRoleChanged = $request->filled('password') || $request->has('role');
+
         if ($request->filled('password')) {
             $user->password = Hash::make($request->password);
         }
@@ -113,6 +115,10 @@ class UserController extends Controller
 
         if ($request->has('role')) {
             $user->syncRoles([$request->role]);
+        }
+
+        if ($passwordOrRoleChanged) {
+            $user->tokens()->delete();
         }
 
         return response()->json([

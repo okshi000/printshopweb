@@ -46,8 +46,21 @@ export default function LoginPage() {
       await login(values.login, values.password);
       navigate('/');
     } catch (err: unknown) {
-      const errorMessage = (err as { response?: { data?: { message?: string } } })?.response?.data?.message;
-      setError(errorMessage || 'فشل تسجيل الدخول. تحقق من بيانات الدخول.');
+      const axiosErr = err as { response?: { status?: number; data?: { message?: string } }; code?: string };
+      const status = axiosErr?.response?.status;
+      const rawMessage = axiosErr?.response?.data?.message || '';
+
+      if (!axiosErr?.response || axiosErr?.code === 'ERR_NETWORK') {
+        setError('تعذر الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.');
+      } else if (status === 429) {
+        setError(rawMessage || 'تم تجاوز الحد المسموح لمحاولات الدخول. يرجى الانتظار دقيقة ثم المحاولة مجدداً.');
+      } else if (status && status >= 500) {
+        setError('حدث عطل مؤقت في الخادم أثناء تسجيل الدخول. يرجى المحاولة بعد قليل.');
+      } else if (/SQLSTATE|PDOException|Exception|Stack trace/i.test(rawMessage)) {
+        setError('حدث خطأ في النظام، يرجى المحاولة لاحقاً.');
+      } else {
+        setError(rawMessage || 'فشل تسجيل الدخول. تحقق من بيانات الدخول.');
+      }
     } finally {
       setLoading(false);
     }

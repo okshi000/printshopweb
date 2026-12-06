@@ -5,29 +5,53 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Setting;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 
 class SettingController extends Controller
 {
+    private const ALLOWED_KEYS = [
+        'company_name',
+        'company_phone',
+        'company_address',
+        'company_email',
+        'primary_color',
+        'tax_number',
+        'invoice_notes',
+        'currency',
+    ];
+
     public function index()
     {
         $settings = Setting::all()->pluck('value', 'key');
         return response()->json([
             'status' => 'success',
-            'data' => $settings
+            'data' => $settings,
         ]);
     }
 
     public function update(Request $request)
     {
-        // Update regular settings
-        $data = $request->except(['company_stamp', 'company_logo']);
-        
-        foreach ($data as $key => $value) {
-            Setting::updateOrCreate(['key' => $key], ['value' => $value]);
+        $request->validate([
+            'company_name' => 'nullable|string|max:191',
+            'company_phone' => 'nullable|string|max:50',
+            'company_address' => 'nullable|string|max:500',
+            'company_email' => 'nullable|email|max:191',
+            'primary_color' => ['nullable', 'string', 'max:20', 'regex:/^#?[0-9a-fA-F]{3,8}$/'],
+            'tax_number' => 'nullable|string|max:100',
+            'invoice_notes' => 'nullable|string|max:2000',
+            'currency' => 'nullable|string|max:20',
+            'company_stamp' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
+            'company_logo' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
+        ]);
+
+        foreach (self::ALLOWED_KEYS as $key) {
+            if ($request->has($key)) {
+                Setting::updateOrCreate(
+                    ['key' => $key],
+                    ['value' => (string) $request->input($key, '')]
+                );
+            }
         }
 
-        // Handle file uploads
         if ($request->hasFile('company_stamp')) {
             $path = $request->file('company_stamp')->store('settings', 'public');
             Setting::updateOrCreate(['key' => 'company_stamp'], ['value' => '/storage/' . $path]);
@@ -41,7 +65,7 @@ class SettingController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'تم حفظ الإعدادات بنجاح',
-            'data' => Setting::all()->pluck('value', 'key')
+            'data' => Setting::all()->pluck('value', 'key'),
         ]);
     }
 }

@@ -3,11 +3,12 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Models\User;
 use App\Models\ActivityLog;
-use Illuminate\Http\Request;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -15,15 +16,15 @@ class AuthController extends Controller
     public function login(Request $request): JsonResponse
     {
         $request->validate([
-            'login' => 'nullable|string',
-            'email' => 'nullable|string',
-            'username' => 'nullable|string',
-            'password' => 'required|string',
+            'login' => 'nullable|string|max:191',
+            'email' => 'nullable|string|max:191',
+            'username' => 'nullable|string|max:191',
+            'password' => 'required|string|max:255',
         ]);
 
-        $loginInput = trim($request->input('login') ?? $request->input('email') ?? $request->input('username') ?? '');
+        $loginInput = trim((string) ($request->input('login') ?? $request->input('email') ?? $request->input('username') ?? ''));
 
-        if (empty($loginInput)) {
+        if ($loginInput === '') {
             throw ValidationException::withMessages([
                 'login' => ['يرجى إدخال اسم المستخدم أو البريد الإلكتروني.'],
                 'email' => ['يرجى إدخال اسم المستخدم أو البريد الإلكتروني.'],
@@ -35,13 +36,19 @@ class AuthController extends Controller
             ->first();
 
         if (!$user || !Hash::check($request->password, $user->password)) {
+            Log::warning('Failed login attempt', [
+                'login' => $loginInput,
+                'ip' => $request->ip(),
+                'user_agent' => substr((string) $request->userAgent(), 0, 200),
+            ]);
+
             throw ValidationException::withMessages([
                 'login' => ['بيانات الدخول غير صحيحة.'],
                 'email' => ['بيانات الدخول غير صحيحة.'],
             ]);
         }
 
-        // Revoke previous tokens
+        // Revoke previous tokens on fresh login
         $user->tokens()->delete();
 
         $token = $user->createToken('auth-token')->plainTextToken;
@@ -63,9 +70,11 @@ class AuthController extends Controller
 
     public function logout(Request $request): JsonResponse
     {
-        ActivityLog::log('logout', 'auth', "تسجيل خروج المستخدم: {$request->user()->name}");
-        
-        $request->user()->currentAccessToken()->delete();
+        $user = $request->user();
+        if ($user) {
+            ActivityLog::log('logout', 'auth', "تسجيل خروج المستخدم: {$user->name}");
+            $user->currentAccessToken()?->delete();
+        }
 
         return response()->json(['message' => 'تم تسجيل الخروج بنجاح']);
     }
@@ -73,7 +82,7 @@ class AuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         $user = $request->user();
-        
+
         return response()->json([
             'id' => $user->id,
             'name' => $user->name,

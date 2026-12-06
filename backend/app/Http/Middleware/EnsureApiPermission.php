@@ -140,6 +140,10 @@ class EnsureApiPermission
             return 'cash.view';
         }
 
+        if ($root === 'custodies') {
+            return 'cash.view';
+        }
+
         if ($root === 'inventory') {
             if (in_array('add-stock', $segments, true) || in_array('remove-stock', $segments, true)) {
                 return 'inventory.manage';

@@ -24,10 +24,10 @@ use App\Http\Controllers\Api\CustodyController;
 use App\Http\Controllers\ReportsController;
 
 // Public routes
-Route::post('/login', [AuthController::class, 'login']);
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
 
 // Protected routes
-Route::middleware(['auth:sanctum', 'api.permission'])->group(function () {
+Route::middleware(['auth:sanctum', 'api.permission', 'throttle:api'])->group(function () {
     // Auth
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/me', [AuthController::class, 'me']);
