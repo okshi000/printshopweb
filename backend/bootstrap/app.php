@@ -33,7 +33,11 @@ return Application::configure(basePath: dirname(__DIR__))
                 return null;
             }
 
-            if ($e instanceof ValidationException || $e instanceof AuthenticationException) {
+            if (
+                $e instanceof ValidationException
+                || $e instanceof AuthenticationException
+                || $e instanceof \Illuminate\Http\Exceptions\HttpResponseException
+            ) {
                 return null;
             }
 
