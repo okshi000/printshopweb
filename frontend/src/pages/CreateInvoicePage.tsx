@@ -281,7 +281,7 @@ export default function CreateInvoicePage() {
         product_id: item.product_id ? parseInt(item.product_id) : null,
         quantity: item.quantity,
         unit_price: item.price,
-        notes: item.item_notes,
+        description: item.item_notes,
         costs: item.costs.map((c) => ({
           supplier_id: c.supplier_id ? parseInt(c.supplier_id) : null,
           cost_type: c.cost_type,

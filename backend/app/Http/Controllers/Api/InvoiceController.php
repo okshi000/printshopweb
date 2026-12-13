@@ -24,61 +24,94 @@ class InvoiceController extends Controller
         $isArchived = $request->boolean('archived') || $request->input('archived') === 'true' || $tab === 'archived';
         $isProforma = $request->boolean('proforma') || $request->input('proforma') === 'true' || $tab === 'proforma';
 
+        $relations = $request->boolean('include_items') ? ['customer', 'items'] : ['customer'];
+
         if ($isArchived) {
-            $query = Invoice::withoutGlobalScope('notArchived')->where('invoices.is_archived', true)->with('customer');
+            $query = Invoice::withoutGlobalScope('notArchived')->where('invoices.is_archived', true)->with($relations);
         } elseif ($isProforma) {
-            $query = Invoice::withoutGlobalScope('notProforma')->where('invoices.is_proforma', true)->with('customer');
+            $query = Invoice::withoutGlobalScope('notProforma')->where('invoices.is_proforma', true)->with($relations);
         } elseif ($tab === 'delivered') {
-            $query = Invoice::with('customer')->where('status', 'delivered');
+            $query = Invoice::with($relations)->where('status', 'delivered');
         } elseif ($tab === 'active') {
-            $query = Invoice::with('customer')->where('status', '!=', 'delivered');
+            $query = Invoice::with($relations)->where('status', '!=', 'delivered');
         } else {
-            $query = Invoice::with('customer');
+            // 'all' أو عدم تحديد tab يعرض جميع الفواتير النهائية غير المؤرشفة
+            $query = Invoice::with($relations);
         }
 
         if ($request->filled('search')) {
-            $search = $request->search;
-            $query->where(function ($q) use ($search) {
-                $q->where('invoice_number', 'like', "%{$search}%")
-                  ->orWhereHas('customer', function ($q2) use ($search) {
-                      $q2->where('name', 'like', "%{$search}%");
-                  });
-            });
+            $search = trim((string) $request->input('search'));
+            if ($search !== '') {
+                $query->where(function ($q) use ($search) {
+                    $q->where('invoice_number', 'like', "%{$search}%")
+                      ->orWhere('proforma_number', 'like', "%{$search}%")
+                      ->orWhere('notes', 'like', "%{$search}%")
+                      ->orWhereHas('customer', function ($q2) use ($search) {
+                          $q2->where('name', 'like', "%{$search}%")
+                             ->orWhere('phone', 'like', "%{$search}%")
+                             ->orWhere('phone2', 'like', "%{$search}%")
+                             ->orWhere('whatsapp_name', 'like', "%{$search}%")
+                             ->orWhere('whatsapp_phone', 'like', "%{$search}%");
+                      });
+                });
+            }
         }
 
-        if ($request->filled('status') && $request->status !== 'all') {
-            $query->where('status', $request->status);
+        $explicitStatus = null;
+        $validStatuses = ['new', 'in_progress', 'ready', 'delivered', 'cancelled'];
+        if ($request->filled('status') && $request->input('status') !== 'all' && in_array($request->input('status'), $validStatuses, true)) {
+            $explicitStatus = $request->input('status');
+            $query->where('status', $explicitStatus);
         }
 
-        if ($request->has('customer_id')) {
-            $query->where('customer_id', $request->customer_id);
+        if ($request->filled('customer_id') && $request->input('customer_id') !== 'all') {
+            $query->where('customer_id', (int) $request->input('customer_id'));
         }
 
-        if ($request->has('date_from')) {
-            $query->whereDate('invoice_date', '>=', $request->date_from);
+        $dateColumn = $request->input('date_field') === 'delivery_date' ? 'delivery_date' : 'invoice_date';
+        if ($request->filled('date_from')) {
+            $query->whereDate($dateColumn, '>=', $request->input('date_from'));
         }
 
-        if ($request->has('date_to')) {
-            $query->whereDate('invoice_date', '<=', $request->date_to);
+        if ($request->filled('date_to')) {
+            $query->whereDate($dateColumn, '<=', $request->input('date_to'));
         }
+
+        if ($request->filled('payment_status') && $request->input('payment_status') !== 'all') {
+            $this->applyPaymentStatusFilter($query, (string) $request->input('payment_status'), $explicitStatus);
+        }
+
+        // Compute aggregate totals on filtered query prior to pagination
+        $summaryRow = (clone $query)->toBase()->selectRaw("
+            COUNT(*) as filtered_count,
+            COALESCE(SUM(CASE WHEN status != 'cancelled' THEN total ELSE 0 END), 0) as filtered_total,
+            COALESCE(SUM(CASE WHEN status != 'cancelled' THEN COALESCE(paid_amount, 0) ELSE 0 END), 0) as filtered_paid,
+            COALESCE(SUM(CASE WHEN status != 'cancelled' THEN GREATEST(0, total - COALESCE(paid_amount, 0)) ELSE 0 END), 0) as filtered_remaining,
+            COALESCE(SUM(CASE WHEN status != 'cancelled' AND total > 0 AND COALESCE(paid_amount, 0) <= 0.005 THEN 1 ELSE 0 END), 0) as unpaid_count,
+            COALESCE(SUM(CASE WHEN status != 'cancelled' AND COALESCE(paid_amount, 0) > 0.005 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN 1 ELSE 0 END), 0) as partial_count,
+            COALESCE(SUM(CASE WHEN status != 'cancelled' AND total > 0 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN 1 ELSE 0 END), 0) as unpaid_or_partial_count,
+            COALESCE(SUM(CASE WHEN total <= 0 OR ROUND(total - COALESCE(paid_amount, 0), 2) <= 0 THEN 1 ELSE 0 END), 0) as paid_count
+        ")->first();
 
         // Sorting
-        $sortBy = $request->sort_by;
-        $sortDirection = in_array($request->sort_direction, ['asc', 'desc']) ? $request->sort_direction : 'asc';
-        $allowedSortFields = ['delivery_date', 'invoice_date', 'total', 'created_at'];
+        $sortBy = $request->input('sort_by');
+        $sortDirection = in_array($request->input('sort_direction'), ['asc', 'desc'], true) ? $request->input('sort_direction') : 'desc';
+        $allowedSortFields = ['delivery_date', 'invoice_date', 'total', 'paid_amount', 'remaining_amount', 'created_at', 'invoice_number'];
 
-        if ($sortBy && in_array($sortBy, $allowedSortFields)) {
+        if ($sortBy && in_array($sortBy, $allowedSortFields, true)) {
             if ($sortBy === 'delivery_date') {
+                $deliveryDir = in_array($request->input('sort_direction'), ['asc', 'desc'], true) ? $request->input('sort_direction') : 'asc';
                 // Push NULLs to the end regardless of sort direction
-                $query->orderByRaw('ISNULL(delivery_date), delivery_date ' . $sortDirection);
+                $query->orderByRaw('ISNULL(delivery_date), delivery_date ' . $deliveryDir . ', id DESC');
             } else {
-                $query->orderBy($sortBy, $sortDirection);
+                $query->orderBy($sortBy, $sortDirection)->orderBy('id', 'desc');
             }
         } else {
-            $query->orderBy('created_at', 'desc');
+            $query->orderBy('created_at', 'desc')->orderBy('id', 'desc');
         }
 
-        $invoices = $query->paginate($request->per_page ?? 10);
+        $perPage = min(max((int) $request->input('per_page', 15), 1), 200);
+        $invoices = $query->paginate($perPage);
 
         // Hide costs if user doesn't have permission
         if (!$request->user()->hasPermissionTo('invoices.view_costs')) {
@@ -88,7 +121,63 @@ class InvoiceController extends Controller
             });
         }
 
-        return response()->json($invoices);
+        $payload = $invoices->toArray();
+        $payload['summary'] = [
+            'filtered_count' => (int) ($summaryRow->filtered_count ?? 0),
+            'filtered_total' => round((float) ($summaryRow->filtered_total ?? 0), 2),
+            'filtered_paid' => round((float) ($summaryRow->filtered_paid ?? 0), 2),
+            'filtered_remaining' => round((float) ($summaryRow->filtered_remaining ?? 0), 2),
+            'unpaid_count' => (int) ($summaryRow->unpaid_count ?? 0),
+            'partial_count' => (int) ($summaryRow->partial_count ?? 0),
+            'unpaid_or_partial_count' => (int) ($summaryRow->unpaid_or_partial_count ?? 0),
+            'paid_count' => (int) ($summaryRow->paid_count ?? 0),
+        ];
+
+        return response()->json($payload);
+    }
+
+    /**
+     * تطبيق فلتر حالة السداد على استعلام الفواتير بدقة على مستوى الخادم
+     */
+    private function applyPaymentStatusFilter($query, string $paymentStatus, ?string $explicitStatus = null): void
+    {
+        // استثناء الفواتير الملغية عند البحث عن المستحقات غير المدفوعة إلا إذا طلب المستخدم عرض الملغية صراحة
+        $excludeCancelled = !$explicitStatus || $explicitStatus !== 'cancelled';
+
+        switch ($paymentStatus) {
+            case 'unpaid_or_partial':
+            case 'outstanding':
+            case 'incomplete':
+                if ($excludeCancelled) {
+                    $query->where('status', '!=', 'cancelled');
+                }
+                $query->where('total', '>', 0)
+                      ->whereRaw('ROUND(total - COALESCE(paid_amount, 0), 2) > 0');
+                break;
+
+            case 'unpaid':
+                if ($excludeCancelled) {
+                    $query->where('status', '!=', 'cancelled');
+                }
+                $query->where('total', '>', 0)
+                      ->whereRaw('COALESCE(paid_amount, 0) <= 0.005');
+                break;
+
+            case 'partial':
+                if ($excludeCancelled) {
+                    $query->where('status', '!=', 'cancelled');
+                }
+                $query->whereRaw('COALESCE(paid_amount, 0) > 0.005')
+                      ->whereRaw('ROUND(total - COALESCE(paid_amount, 0), 2) > 0');
+                break;
+
+            case 'paid':
+                $query->where(function ($sub) {
+                    $sub->where('total', '<=', 0)
+                        ->orWhereRaw('ROUND(total - COALESCE(paid_amount, 0), 2) <= 0');
+                });
+                break;
+        }
     }
 
     public function store(Request $request): JsonResponse
@@ -104,6 +193,7 @@ class InvoiceController extends Controller
             'items.*.product_id' => 'nullable|exists:products,id',
             'items.*.product_name' => 'nullable|string|max:200',
             'items.*.description' => 'nullable|string',
+            'items.*.notes' => 'nullable|string',
             'items.*.quantity' => 'required|numeric|min:0.01',
             'items.*.unit_price' => 'required|numeric|min:0',
             'items.*.costs' => 'nullable|array',
@@ -130,46 +220,7 @@ class InvoiceController extends Controller
             ]);
 
             $canManageCosts = $request->user()->hasPermissionTo('invoices.manage_costs');
-
-            foreach ($validated['items'] as $itemData) {
-                $totalPrice = $itemData['quantity'] * $itemData['unit_price'];
-                
-                // Get product name from database if product_id is provided
-                $productName = $itemData['product_name'] ?? null;
-                if (empty($productName) && !empty($itemData['product_id'])) {
-                    $product = \App\Models\Product::find($itemData['product_id']);
-                    $productName = $product ? $product->name : 'منتج غير محدد';
-                }
-                
-                $item = $invoice->items()->create([
-                    'product_id' => $itemData['product_id'] ?? null,
-                    'product_name' => $productName ?? 'منتج غير محدد',
-                    'description' => $itemData['description'] ?? null,
-                    'quantity' => $itemData['quantity'],
-                    'unit_price' => $itemData['unit_price'],
-                    'total_price' => $totalPrice,
-                ]);
-
-                $totalCost = 0;
-                if ($canManageCosts && !empty($itemData['costs'])) {
-                    foreach ($itemData['costs'] as $costData) {
-                        $item->costs()->create([
-                            'supplier_id' => $costData['supplier_id'] ?? null,
-                            'cost_type' => $costData['cost_type'] ?? 'تكلفة عامة',
-                            'amount' => $costData['amount'],
-                            'is_internal' => $costData['is_internal'] ?? false,
-                            'notes' => $costData['notes'] ?? null,
-                            'is_paid' => false,
-                        ]);
-                        $totalCost += $costData['amount'];
-                    }
-                }
-
-                $item->update([
-                    'total_cost' => $totalCost,
-                    'profit' => $totalPrice - $totalCost,
-                ]);
-            }
+            $this->createInvoiceItems($invoice, $validated['items'], $canManageCosts);
 
             $invoice->recalculateTotals();
 
@@ -180,6 +231,51 @@ class InvoiceController extends Controller
         ActivityLog::log('create', 'invoices', $actionTitle, $invoice->id);
 
         return response()->json($invoice->load(['customer', 'items.costs', 'payments']), 201);
+    }
+
+    /**
+     * إنشاء بنود الفاتورة وتكاليفها وحساب أرباح كل بند
+     */
+    private function createInvoiceItems(Invoice $invoice, array $itemsData, bool $canManageCosts): void
+    {
+        foreach ($itemsData as $itemData) {
+            $totalPrice = $itemData['quantity'] * $itemData['unit_price'];
+
+            $productName = $itemData['product_name'] ?? null;
+            if (empty($productName) && !empty($itemData['product_id'])) {
+                $product = \App\Models\Product::find($itemData['product_id']);
+                $productName = $product ? $product->name : 'منتج غير محدد';
+            }
+
+            $item = $invoice->items()->create([
+                'product_id' => $itemData['product_id'] ?? null,
+                'product_name' => $productName ?? 'منتج غير محدد',
+                'description' => $itemData['description'] ?? $itemData['notes'] ?? null,
+                'quantity' => $itemData['quantity'],
+                'unit_price' => $itemData['unit_price'],
+                'total_price' => $totalPrice,
+            ]);
+
+            $totalCost = 0;
+            if ($canManageCosts && !empty($itemData['costs'])) {
+                foreach ($itemData['costs'] as $costData) {
+                    $item->costs()->create([
+                        'supplier_id' => $costData['supplier_id'] ?? null,
+                        'cost_type' => $costData['cost_type'] ?? 'تكلفة عامة',
+                        'amount' => $costData['amount'],
+                        'is_internal' => $costData['is_internal'] ?? false,
+                        'notes' => $costData['notes'] ?? null,
+                        'is_paid' => false,
+                    ]);
+                    $totalCost += $costData['amount'];
+                }
+            }
+
+            $item->update([
+                'total_cost' => $totalCost,
+                'profit' => $totalPrice - $totalCost,
+            ]);
+        }
     }
 
     public function show(Request $request, Invoice $invoice): JsonResponse
@@ -220,6 +316,7 @@ class InvoiceController extends Controller
             'items.*.product_id' => 'nullable|exists:products,id',
             'items.*.product_name' => 'nullable|string|max:200',
             'items.*.description' => 'nullable|string',
+            'items.*.notes' => 'nullable|string',
             'items.*.quantity' => 'required_with:items|numeric|min:0.01',
             'items.*.unit_price' => 'required_with:items|numeric|min:0',
             'items.*.costs' => 'nullable|array',
@@ -303,45 +400,7 @@ class InvoiceController extends Controller
                     $item->delete();
                 }
 
-                // Create new items
-                foreach ($validated['items'] as $itemData) {
-                    $totalPrice = $itemData['quantity'] * $itemData['unit_price'];
-                    
-                    $productName = $itemData['product_name'] ?? null;
-                    if (empty($productName) && !empty($itemData['product_id'])) {
-                        $product = \App\Models\Product::find($itemData['product_id']);
-                        $productName = $product ? $product->name : 'منتج غير محدد';
-                    }
-                    
-                    $item = $invoice->items()->create([
-                        'product_id' => $itemData['product_id'] ?? null,
-                        'product_name' => $productName ?? 'منتج غير محدد',
-                        'description' => $itemData['description'] ?? null,
-                        'quantity' => $itemData['quantity'],
-                        'unit_price' => $itemData['unit_price'],
-                        'total_price' => $totalPrice,
-                    ]);
-
-                    $totalCost = 0;
-                    if ($canManageCosts && !empty($itemData['costs'])) {
-                        foreach ($itemData['costs'] as $costData) {
-                            $item->costs()->create([
-                                'supplier_id' => $costData['supplier_id'] ?? null,
-                                'cost_type' => $costData['cost_type'] ?? 'تكلفة عامة',
-                                'amount' => $costData['amount'],
-                                'is_internal' => $costData['is_internal'] ?? false,
-                                'notes' => $costData['notes'] ?? null,
-                                'is_paid' => false,
-                            ]);
-                            $totalCost += $costData['amount'];
-                        }
-                    }
-
-                    $item->update([
-                        'total_cost' => $totalCost,
-                        'profit' => $totalPrice - $totalCost,
-                    ]);
-                }
+                $this->createInvoiceItems($invoice, $validated['items'], $canManageCosts);
             }
 
             // If invoice is final, ensure kanban cards exist for its items
@@ -468,70 +527,104 @@ class InvoiceController extends Controller
             return response()->json(['message' => 'لا يمكن تسجيل دفعة على فاتورة مؤرشفة.'], 422);
         }
 
-        $remainingAmount = $invoice->total - $invoice->payments()->sum('amount');
-        
-        $validated = $request->validate([
-            'amount' => 'required|numeric|min:0.01|max:' . max($remainingAmount, 0.01),
-            'payment_method' => 'required|in:drawer,vault,bank,cash',
-            'payment_type' => 'required|in:deposit,partial,full',
-            'payment_date' => 'nullable|date',
-            'notes' => 'nullable|string',
-        ], [
-            'amount.max' => 'قيمة الدفعة يجب ألا تتجاوز القيمة المتبقية من الفاتورة (' . number_format($remainingAmount, 2) . ')'
-        ]);
-
-        // Set payment_date to current time if not provided
-        if (!isset($validated['payment_date'])) {
-            $validated['payment_date'] = now();
+        if ($invoice->status === 'cancelled') {
+            return response()->json(['message' => 'لا يمكن تسجيل دفعة على فاتورة ملغية.'], 422);
         }
 
-        $payment = $invoice->payments()->create($validated);
+        return DB::transaction(function () use ($request, $invoice) {
+            $lockedInvoice = Invoice::withoutGlobalScopes()->lockForUpdate()->findOrFail($invoice->id);
+            $remainingAmount = round(max(0, (float) $lockedInvoice->total - (float) $lockedInvoice->payments()->sum('amount')), 2);
 
-        ActivityLog::log(
-            'payment',
-            'invoices',
-            "دفعة للفاتورة {$invoice->invoice_number} بمبلغ {$validated['amount']}",
-            $invoice->id
-        );
+            if ($remainingAmount <= 0) {
+                return response()->json(['message' => 'هذه الفاتورة مدفوعة بالكامل بالفعل.'], 422);
+            }
 
-        return response()->json([
-            'payment' => $payment,
-            'invoice' => $invoice->fresh(['customer', 'items', 'payments']),
-        ], 201);
+            $validated = $request->validate([
+                'amount' => 'required|numeric|min:0.01|max:' . $remainingAmount,
+                'payment_method' => 'required|in:drawer,vault,bank,cash',
+                'payment_type' => 'required|in:deposit,partial,full',
+                'payment_date' => 'nullable|date',
+                'notes' => 'nullable|string',
+            ], [
+                'amount.max' => 'قيمة الدفعة يجب ألا تتجاوز القيمة المتبقية من الفاتورة (' . number_format($remainingAmount, 2) . ')'
+            ]);
+
+            if (!isset($validated['payment_date'])) {
+                $validated['payment_date'] = now();
+            }
+
+            $payment = $lockedInvoice->payments()->create($validated);
+
+            ActivityLog::log(
+                'payment',
+                'invoices',
+                "دفعة للفاتورة {$lockedInvoice->invoice_number} بمبلغ {$validated['amount']}",
+                $lockedInvoice->id
+            );
+
+            return response()->json([
+                'payment' => $payment,
+                'invoice' => $lockedInvoice->fresh(['customer', 'items', 'payments']),
+            ], 201);
+        });
     }
 
     public function statistics(Request $request): JsonResponse
     {
         // Get statistics for the last 30 days
-        $days = $request->days ?? 30;
+        $days = (int) ($request->days ?? 30);
         $fromDate = now()->subDays($days)->toDateString();
 
-        $stats = Invoice::where('invoice_date', '>=', $fromDate)->get();
+        $stats = Invoice::where('invoice_date', '>=', $fromDate)
+            ->where('status', '!=', 'cancelled')
+            ->get();
 
         $totalInvoices = $stats->count();
         $totalSales = (float) $stats->sum('total');
         $totalCosts = (float) $stats->sum('total_cost');
         $totalProfits = (float) $stats->sum('profit');
-        
+
         // Calculate total paid amount
         $totalPaid = InvoicePayment::whereHas('invoice', function ($q) use ($fromDate) {
-            $q->where('invoice_date', '>=', $fromDate);
+            $q->where('invoice_date', '>=', $fromDate)
+              ->where('status', '!=', 'cancelled');
         })->sum('amount');
 
+        $allInvoicesCount = Invoice::count();
         $activeInvoicesCount = Invoice::where('status', '!=', 'delivered')->count();
         $deliveredInvoicesCount = Invoice::where('status', 'delivered')->count();
         $archivedInvoicesCount = Invoice::withoutGlobalScope('notArchived')->where('invoices.is_archived', true)->count();
         $proformaInvoicesCount = Invoice::withoutGlobalScope('notProforma')->where('invoices.is_proforma', true)->count();
+
+        $paymentAgg = Invoice::query()
+            ->toBase()
+            ->where('status', '!=', 'cancelled')
+            ->selectRaw("
+                COALESCE(SUM(CASE WHEN total > 0 AND COALESCE(paid_amount, 0) <= 0.005 THEN 1 ELSE 0 END), 0) as unpaid_count,
+                COALESCE(SUM(CASE WHEN COALESCE(paid_amount, 0) > 0.005 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN 1 ELSE 0 END), 0) as partial_count,
+                COALESCE(SUM(CASE WHEN total > 0 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN 1 ELSE 0 END), 0) as outstanding_count,
+                COALESCE(SUM(CASE WHEN total > 0 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN GREATEST(0, total - COALESCE(paid_amount, 0)) ELSE 0 END), 0) as outstanding_amount,
+                COALESCE(SUM(CASE WHEN status != 'delivered' AND total > 0 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN 1 ELSE 0 END), 0) as active_outstanding_count,
+                COALESCE(SUM(CASE WHEN status = 'delivered' AND total > 0 AND ROUND(total - COALESCE(paid_amount, 0), 2) > 0 THEN 1 ELSE 0 END), 0) as delivered_outstanding_count
+            ")
+            ->first();
 
         $responseData = [
             'period_days' => $days,
             'from_date' => $fromDate,
             'to_date' => now()->toDateString(),
             'total_invoices' => $totalInvoices,
+            'all_invoices_count' => $allInvoicesCount,
             'active_invoices_count' => $activeInvoicesCount,
             'delivered_invoices_count' => $deliveredInvoicesCount,
             'archived_invoices_count' => $archivedInvoicesCount,
             'proforma_invoices_count' => $proformaInvoicesCount,
+            'unpaid_invoices_count' => (int) ($paymentAgg->unpaid_count ?? 0),
+            'partial_invoices_count' => (int) ($paymentAgg->partial_count ?? 0),
+            'outstanding_invoices_count' => (int) ($paymentAgg->outstanding_count ?? 0),
+            'outstanding_amount' => round((float) ($paymentAgg->outstanding_amount ?? 0), 2),
+            'active_outstanding_count' => (int) ($paymentAgg->active_outstanding_count ?? 0),
+            'delivered_outstanding_count' => (int) ($paymentAgg->delivered_outstanding_count ?? 0),
             'total_sales' => round($totalSales, 2),
             'total_paid' => round($totalPaid, 2),
             'average_invoice' => $totalInvoices > 0 ? round($totalSales / $totalInvoices, 2) : 0,

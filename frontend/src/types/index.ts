@@ -698,12 +698,24 @@ export interface ActivityLog {
   user?: User;
 }
 
+export interface InvoiceListSummary {
+  filtered_count: number;
+  filtered_total: number;
+  filtered_paid: number;
+  filtered_remaining: number;
+  unpaid_count: number;
+  partial_count: number;
+  unpaid_or_partial_count: number;
+  paid_count: number;
+}
+
 export interface PaginatedResponse<T> {
   data: T[];
   current_page: number;
   last_page: number;
   per_page: number;
   total: number;
+  summary?: InvoiceListSummary;
 }
 
 // تصدير أنواع التقارير

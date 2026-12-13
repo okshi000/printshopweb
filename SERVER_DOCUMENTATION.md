@@ -500,50 +500,145 @@ netstat -an | grep :80 | wc -l
 
 ## 💾 النسخ الاحتياطي
 
-### النسخ التلقائي:
+يعتمد النظام على آلية نسخ احتياطي يومية من مرحلتين (على السيرفر ثم السحب والتخزين الدائم على جهازك الشخصي في `D:\PrintShopBackups`):
 
-**موقع النسخ:** `/root/backups/`
+---
 
-**الجدولة:** يومياً الساعة 2:00 صباحاً (cron)
+### 1️⃣ المرحلة الأولى: النسخ التلقائي على السيرفر
 
-**Script:** `/root/backup.sh`
+- **الجدولة (Cron):** يومياً الساعة **02:00 صباحاً بتوقيت UTC** (**04:00 صباحاً بتوقيت ليبيا**) عبر الأمر:
+  ```cron
+  0 2 * * * /root/backup.sh >> /var/log/backup.log 2>&1
+  ```
+- **السكريبت:** `/root/backup.sh` (صلاحيات `700` للمستخدم `root`)
+- **مجلد السيرفر:** `/root/backups/` (صلاحيات `700`)
+- **سياسة الاحتفاظ على السيرفر:** يحتفظ السيرفر بآخر **7 نسخ يومية فقط** (`db_*.sql` و `files_*.tar.gz`) لحماية مساحة قرص السيرفر من الامتلاء.
 
-### فحص النسخ الاحتياطية:
+#### كيف يعمل `/root/backup.sh`:
+1. يقرأ اسم قاعدة البيانات والمستخدم وكلمة المرور ديناميكياً من `/var/www/printshop/backend/.env`.
+2. ينشئ ملف إعدادات مؤقت بصلاحيات `600` لتمرير بيانات الاتصال إلى `mysqldump` عبر `--defaults-extra-file` (دون إظهار كلمة المرور في قائمة العمليات `ps`)، ويأخذ نسخة متسقة باستخدام `--single-transaction --quick --routines --triggers`.
+3. يتحقق من أن ملف SQL غير فارغ ويحتوي في نهايته على `Dump completed`.
+4. يضغط الملفات التالية داخل أرشيف `files_YYYYMMDD_HHMMSS.tar.gz` (مع استثناء ملفات الكاش المؤقتة في `framework/cache/data` و`framework/views`):
+   - `/var/www/printshop/backend/storage` (الصور والمرفقات والشعارات والأختام والسجلات)
+   - `/var/www/printshop/backend/.env` (إعدادات الإنتاج ومفاتيح التطبيق وقاعدة البيانات)
+   - `/etc/nginx/sites-enabled/default` (إعدادات خادم الويب Nginx)
+5. يتحقق من سلامة الأرشيف عبر `tar -tzf`.
+6. يضبط صلاحيات الملفات إلى `600` (`root` فقط)، ثم ينقلها من أسماء مؤقتة `.tmp_*` إلى الأسماء النهائية (`db_YYYYMMDD_HHMMSS.sql` و `files_YYYYMMDD_HHMMSS.tar.gz`) لضمان عدم سحب أي ملف غير مكتمل.
 
+---
+
+### 2️⃣ المرحلة الثانية: السحب والتخزين التلقائي على جهازك (Windows)
+
+- **المهمة المجدولة (Task Scheduler):** `PrintShopDailyBackup`
+- **الموعد اليومي:** **12:00 ظهراً بتوقيت ليبيا** يومياً، وتعمل في الخلفية بصمت بدون نوافذ منبثقة عبر:
+  ```text
+  conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\PrintShopBackups\_scripts\sync-printshop-backup.ps1"
+  ```
+- **المصادقة والأمان:**
+  - تتصل بالسيرفر عبر مفتاح SSH الشخصي (`C:\Users\oksab\.ssh\id_ed25519`) مع تفعيل `BatchMode=yes` و `StrictHostKeyChecking=yes` والتحقق عبر `known_hosts`.
+  - صلاحيات مجلد `D:\PrintShopBackups` مقيّدة عبر `icacls` للمستخدم الحالي و`SYSTEM` و`Administrators` فقط (لأن النسخ تحتوي على `.env` وبيانات النظام).
+- **ميزات الاعتمادية والاحتفاظ:**
+  - **السحب عند التشغيل (`StartWhenAvailable`):** إذا كان جهازك مغلقاً الساعة 12:00 ظهراً، تقوم المهمة تلقائياً بسحب النسخ الفائتة فور تشغيل الجهاز، مع إعادة المحاولة حتى `3` مرات بفارق `10` دقائق في حال تأخر اتصال الشبكة.
+  - **الإنشاء عند النقص:** إذا لم يجد السكريبت نسخة لليوم الحالي على السيرفر، يشغّل `/root/backup.sh` عن بُعد أولاً ثم يسحبها.
+  - **التحقق الذري قبل الحفظ:** يُحمَّل كل ملف عبر `scp` إلى ملف مؤقت `.part`، ثم يتحقق من مطابقة الحجم بالبايت مع السيرفر، ومن وجود `Dump completed` لملفات SQL، ومن سلامة الضغط عبر `tar.exe -tzf` لملفات `.tar.gz` قبل اعتماده داخل مجلد اليوم.
+  - **عدم الحذف التلقائي محلياً:** جميع النسخ اليومية تُحفظ بشكل دائم على القرص `D:` بدون حذف تلقائي.
+
+#### بنية مجلد النسخ على جهازك:
+```text
+D:\PrintShopBackups\
+├── Backup-Now.bat                     # تشغيل نسخة احتياطية فورية يدوياً بنقرة مزدوجة
+├── 2026-12-06\                        # مجلد يومي باسم التاريخ (يُنشأ تلقائياً)
+│   ├── db_20261206_102027.sql         # قاعدة بيانات النظام كاملة (~1.05 MB)
+│   └── files_20261206_102027.tar.gz   # ملفات storage + .env + nginx (~60 KB)
+├── _scripts\
+│   └── sync-printshop-backup.ps1      # سكريبت المزامنة والتحقق التلقائي
+└── _logs\
+    └── backup-sync.log                # سجل عمليات السحب (يتدوّر تلقائياً عند 2 MB)
+```
+
+---
+
+### 3️⃣ الفحص والتشغيل اليدوي
+
+#### على جهازك (Windows PowerShell):
+```powershell
+# عرض حالة المهمة المجدولة وتفاصيل آخر تشغيل (LastTaskResult = 0 يعني نجاح)
+Get-ScheduledTask -TaskName 'PrintShopDailyBackup'
+Get-ScheduledTaskInfo -TaskName 'PrintShopDailyBackup'
+
+# تشغيل مهمة السحب التلقائي الآن في الخلفية
+Start-ScheduledTask -TaskName 'PrintShopDailyBackup'
+
+# أخذ نسخة جديدة فورية من السيرفر وسحبها مباشرة مع عرض التفاصيل (أو شغّل Backup-Now.bat)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\PrintShopBackups\_scripts\sync-printshop-backup.ps1" -ForceNewBackup -Interactive
+
+# عرض آخر سطور سجل المزامنة
+Get-Content 'D:\PrintShopBackups\_logs\backup-sync.log' -Tail 30
+```
+
+#### على السيرفر (SSH):
 ```bash
-# عرض النسخ الموجودة
+# عرض النسخ المتوفرة على السيرفر
 ls -lh /root/backups/
 
-# عرض سجل النسخ الاحتياطي
-tail -20 /var/log/backup.log
-```
+# عرض سجل النسخ الاحتياطي على السيرفر
+tail -30 /var/log/backup.log
 
-### نسخة احتياطية يدوية:
+# التحقق من جدولة cron وحالة الخدمة
+crontab -l
+systemctl status cron --no-pager
 
-```bash
-# تشغيل script النسخ الاحتياطي
+# تشغيل نسخة احتياطية يدوية على السيرفر
 bash /root/backup.sh
-
-# أو نسخة احتياطية مباشرة
-DATE=$(date +%Y%m%d_%H%M%S)
-mysqldump -u printshop -pstrong_password printshop > /root/backups/manual_$DATE.sql
 ```
 
-### استعادة نسخة احتياطية:
+---
+
+### 4️⃣ استعادة نسخة احتياطية (Disaster Recovery)
+
+#### أ) الاستعادة من نسخة محفوظة على جهازك:
+```powershell
+# 1. رفع ملفَي النسخة المطلوبة من جهازك إلى السيرفر (عدّل التاريخ واسم الملف حسب المطلوب)
+scp "D:\PrintShopBackups\2026-12-06\db_20261206_102027.sql" root@102.203.200.213:/tmp/restore_db.sql
+scp "D:\PrintShopBackups\2026-12-06\files_20261206_102027.tar.gz" root@102.203.200.213:/tmp/restore_files.tar.gz
+```
 
 ```bash
-# 1. إيقاف التطبيق
+# 2. تنفيذ الاستعادة على السيرفر
 systemctl stop nginx
 
-# 2. استعادة قاعدة البيانات
-mysql -u printshop -pstrong_password printshop < /root/backups/db_YYYYMMDD_HHMMSS.sql
+DB_NAME=$(grep -E '^DB_DATABASE=' /var/www/printshop/backend/.env | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+DB_USER=$(grep -E '^DB_USERNAME=' /var/www/printshop/backend/.env | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+DB_PASS=$(grep -E '^DB_PASSWORD=' /var/www/printshop/backend/.env | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")
 
-# 3. استعادة الملفات (اختياري)
-tar -xzf /root/backups/files_YYYYMMDD_HHMMSS.tar.gz -C /
+# استعادة قاعدة البيانات
+mysql -h 127.0.0.1 -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" < /tmp/restore_db.sql
 
-# 4. إعادة تشغيل
+# استعادة ملفات storage و .env وإعدادات Nginx (اختياري)
+tar -xzf /tmp/restore_files.tar.gz -C /
+chown -R www-data:www-data /var/www/printshop/backend/storage
+
+# تنظيف الملفات المؤقتة وتحديث كاش Laravel ثم تشغيل الموقع
+rm -f /tmp/restore_db.sql /tmp/restore_files.tar.gz
+cd /var/www/printshop/backend && php artisan optimize:clear && php artisan config:cache
 systemctl start nginx
 ```
+
+#### ب) الاستعادة مباشرة من نسخة موجودة داخل `/root/backups/` على السيرفر:
+```bash
+systemctl stop nginx
+DB_NAME=$(grep -E '^DB_DATABASE=' /var/www/printshop/backend/.env | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+DB_USER=$(grep -E '^DB_USERNAME=' /var/www/printshop/backend/.env | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+DB_PASS=$(grep -E '^DB_PASSWORD=' /var/www/printshop/backend/.env | head -n 1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+
+mysql -h 127.0.0.1 -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" < /root/backups/db_YYYYMMDD_HHMMSS.sql
+tar -xzf /root/backups/files_YYYYMMDD_HHMMSS.tar.gz -C /
+chown -R www-data:www-data /var/www/printshop/backend/storage
+cd /var/www/printshop/backend && php artisan optimize:clear && php artisan config:cache
+systemctl start nginx
+```
+
+> ⚠️ **تنبيه أمني:** لا تنقل مجلد `D:\PrintShopBackups` داخل مستودع Git أو تشاركه، لأن الأرشيف يحتوي على ملف `.env` وبيانات العملاء والفواتير.
 
 ---
 

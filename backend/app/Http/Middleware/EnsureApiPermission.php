@@ -95,7 +95,12 @@ class EnsureApiPermission
                 return 'invoices.payment';
             }
 
-            if (in_array('status', $segments, true) || in_array('archive', $segments, true) || in_array('unarchive', $segments, true)) {
+            if (
+                in_array('status', $segments, true)
+                || in_array('archive', $segments, true)
+                || in_array('unarchive', $segments, true)
+                || in_array('convert-to-final', $segments, true)
+            ) {
                 return 'invoices.edit';
             }
 

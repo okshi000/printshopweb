@@ -115,6 +115,10 @@ export default function ViewInvoicePage() {
   const navigate = useNavigate()
   const { hasPermission } = useAuth()
   const queryClient = useQueryClient()
+  const canEdit = hasPermission('invoices.edit') || hasPermission('edit invoices')
+  const canDelete = hasPermission('invoices.delete') || hasPermission('delete invoices')
+  const canPay = hasPermission('invoices.payment') || hasPermission('create invoice_payments')
+  const canViewCosts = hasPermission('invoices.view_costs')
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('drawer')
@@ -163,8 +167,14 @@ export default function ViewInvoicePage() {
     onSuccess: () => {
       toast.success('تم تسجيل الدفعة بنجاح')
       queryClient.invalidateQueries({ queryKey: ['invoice', id] })
+      queryClient.invalidateQueries({ queryKey: ['invoices'] })
+      queryClient.invalidateQueries({ queryKey: ['invoices-statistics-tab-counts'] })
+      queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['customers'] })
+      queryClient.invalidateQueries({ queryKey: ['cash-balance'] })
       setPaymentOpen(false)
       setPaymentAmount('')
+      setPaymentType('partial')
       setPaymentNotes('')
     },
     onError: (error: any) => toast.error(error.response?.data?.message || 'فشل تسجيل الدفعة'),
@@ -273,7 +283,7 @@ export default function ViewInvoicePage() {
       {/* Header */}
       <motion.div variants={fadeInUp} className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" onClick={() => navigate('/invoices')}>
+          <Button variant="ghost" size="icon" onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate('/invoices'))}>
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <div className={cn(
@@ -313,7 +323,7 @@ export default function ViewInvoicePage() {
           {!invoice.is_proforma && (
             <Badge className={cn('gap-1', status.color)}>{status.icon}{status.label}</Badge>
           )}
-          {invoice.is_proforma && hasPermission('edit invoices') && (
+          {invoice.is_proforma && canEdit && (
             <Button
               size="sm"
               className="gap-1 bg-purple-600 hover:bg-purple-700 text-white shadow-sm"
@@ -328,19 +338,24 @@ export default function ViewInvoicePage() {
               <Printer className="h-4 w-4" /> طباعة
             </Button>
           </Link>
-          {!invoice.is_archived && (
+          {!invoice.is_archived && canEdit && (
             <Link to={`/invoices/${id}/edit`}>
               <Button variant="outline" size="sm" className="gap-1">
                 <Edit className="h-4 w-4" /> تعديل
               </Button>
             </Link>
           )}
-          {!invoice.is_archived && !invoice.is_proforma && (
-            <Button size="sm" className="gap-1" onClick={() => setPaymentOpen(true)} disabled={invoice.remaining_amount <= 0}>
+          {!invoice.is_archived && !invoice.is_proforma && canPay && (
+            <Button
+              size="sm"
+              className="gap-1"
+              onClick={() => setPaymentOpen(true)}
+              disabled={Number(invoice.remaining_amount || 0) <= 0 || invoice.status === 'cancelled'}
+            >
               <CreditCard className="h-4 w-4" /> تسجيل دفعة
             </Button>
           )}
-          {!invoice.is_proforma && hasPermission('edit invoices') && (
+          {!invoice.is_proforma && canEdit && (
             invoice.is_archived ? (
               <Button
                 variant="outline"
@@ -363,15 +378,17 @@ export default function ViewInvoicePage() {
               </Button>
             )
           )}
-          <Button 
-            variant="destructive" 
-            size="sm" 
-            className="gap-1" 
-            onClick={() => setDeleteConfirm(true)}
-            disabled={deleteMutation.isPending}
-          >
-            <Trash2 className="h-4 w-4" /> حذف
-          </Button>
+          {canDelete && (
+            <Button 
+              variant="destructive" 
+              size="sm" 
+              className="gap-1" 
+              onClick={() => setDeleteConfirm(true)}
+              disabled={deleteMutation.isPending}
+            >
+              <Trash2 className="h-4 w-4" /> حذف
+            </Button>
+          )}
         </div>
       </motion.div>
 
@@ -384,7 +401,7 @@ export default function ViewInvoicePage() {
               هذه الفاتورة معزولة تماماً عن الحسابات المالية (لا تؤثر على الخزينة، الأرباح، ديون العميل، أو حسابات الموردين)، ولم يتم إدراجها في خط الإنتاج بعد. يمكنك مراجعتها وطباعتها وتعديلها، ثم اعتمادها كفاتورة نهائية عند التأكيد.
             </div>
           </div>
-          {hasPermission('edit invoices') && (
+          {canEdit && (
             <Button
               size="sm"
               className="shrink-0 gap-1 bg-purple-600 hover:bg-purple-700 text-white self-start sm:self-auto"
@@ -526,8 +543,8 @@ export default function ViewInvoicePage() {
                         <TableCell>
                           <div>
                             <p className="font-medium">{item.product_name}</p>
-                            {item.notes && <p className="text-xs text-muted-foreground">{item.notes}</p>}
-                            {hasPermission('invoices.view_costs') && item.costs && item.costs.length > 0 && (
+                            {(item.description || item.notes) && <p className="text-xs text-muted-foreground">{item.description || item.notes}</p>}
+                            {canViewCosts && item.costs && item.costs.length > 0 && (
                               <div className="mt-1 flex flex-wrap gap-1">
                                 {item.costs.map((cost) => (
                                   <Badge key={cost.id} variant="outline" className="text-xs">
@@ -579,7 +596,15 @@ export default function ViewInvoicePage() {
                           </TableCell>
                           <TableCell>
                             <Badge variant="outline">
-                              {payment.payment_method === 'cash' ? 'نقدي' : payment.payment_method === 'bank' ? 'بنكي' : payment.payment_method}
+                              {payment.payment_method === 'drawer'
+                                ? 'درج المكتب (نقدي)'
+                                : payment.payment_method === 'vault'
+                                  ? 'الخزينة الرئيسية'
+                                  : payment.payment_method === 'cash'
+                                    ? 'نقدي'
+                                    : payment.payment_method === 'bank'
+                                      ? 'حساب البنك'
+                                      : payment.payment_method}
                             </Badge>
                           </TableCell>
                           <TableCell className="text-left font-medium text-emerald-600">
@@ -602,7 +627,7 @@ export default function ViewInvoicePage() {
           <Card>
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <CardTitle className="text-lg">ملخص الفاتورة</CardTitle>
-              {!invoice.is_archived && (
+              {!invoice.is_archived && canEdit && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -646,7 +671,7 @@ export default function ViewInvoicePage() {
                   </Badge>
                 )}
               </div>
-              {hasPermission('invoices.view_costs') && (
+              {canViewCosts && (
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">التكاليف:</span>
                   <span className="font-medium text-orange-600">{formatCurrency(totalCosts)}</span>
@@ -662,7 +687,7 @@ export default function ViewInvoicePage() {
                   {formatCurrency(invoice.remaining_amount)}
                 </span>
               </div>
-              {hasPermission('invoices.view_costs') && (
+              {canViewCosts && (
                 <div className="border-t pt-3 flex justify-between">
                   <span className="text-muted-foreground">صافي الربح:</span>
                   <span className={cn('font-semibold', invoice.total_amount - totalCosts >= 0 ? 'text-emerald-600' : 'text-red-600')}>
@@ -686,7 +711,7 @@ export default function ViewInvoicePage() {
                   <div className="rounded-lg bg-purple-500/10 border border-purple-500/20 p-3 text-xs text-purple-900 dark:text-purple-200">
                     هذه الفاتورة مبدئية ولم تدخل خط الإنتاج بعد. لاعتمادها وبدء مراحل العمل وإدخالها في المالية، اضغط الزر أدناه.
                   </div>
-                  {hasPermission('edit invoices') && (
+                  {canEdit && (
                     <Button
                       className="w-full gap-2 bg-purple-600 hover:bg-purple-700 text-white"
                       onClick={() => setConvertConfirm(true)}
@@ -697,7 +722,7 @@ export default function ViewInvoicePage() {
                   )}
                 </div>
               ) : (
-                <Select value={invoice.status} onValueChange={(v) => statusMutation.mutate(v)} disabled={statusMutation.isPending}>
+                <Select value={invoice.status} onValueChange={(v) => statusMutation.mutate(v)} disabled={statusMutation.isPending || !canEdit || !!invoice.is_archived}>
                   <SelectTrigger>
                     <SelectValue />
                   </SelectTrigger>
@@ -729,7 +754,10 @@ export default function ViewInvoicePage() {
                   type="button" 
                   variant="link" 
                   className="h-auto p-0 text-sm h-6" 
-                  onClick={() => setPaymentAmount(invoice.remaining_amount.toString())}
+                  onClick={() => {
+                    setPaymentAmount(invoice.remaining_amount.toString())
+                    setPaymentType('full')
+                  }}
                 >
                   تسديد كامل المبلغ
                 </Button>
@@ -742,10 +770,17 @@ export default function ViewInvoicePage() {
                 value={paymentAmount}
                 onChange={(e) => {
                   let val = e.target.value;
-                  if (val && !isNaN(parseFloat(val)) && parseFloat(val) > invoice.remaining_amount) {
+                  const num = parseFloat(val);
+                  if (val && !isNaN(num) && num > invoice.remaining_amount) {
                     val = invoice.remaining_amount.toString();
                   }
                   setPaymentAmount(val);
+                  const clamped = parseFloat(val);
+                  if (!isNaN(clamped) && Math.abs(clamped - Number(invoice.remaining_amount)) <= 0.01) {
+                    setPaymentType('full');
+                  } else {
+                    setPaymentType('partial');
+                  }
                 }}
                 placeholder={`المتبقي: ${formatCurrency(invoice.remaining_amount)}`}
               />
@@ -778,7 +813,17 @@ export default function ViewInvoicePage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setPaymentOpen(false)}>إلغاء</Button>
-            <Button onClick={() => paymentMutation.mutate()} disabled={!paymentAmount || paymentMutation.isPending}>
+            <Button
+              onClick={() => {
+                const amt = parseFloat(paymentAmount)
+                if (isNaN(amt) || amt <= 0) {
+                  toast.error('يرجى إدخال مبلغ صحيح أكبر من صفر')
+                  return
+                }
+                paymentMutation.mutate()
+              }}
+              disabled={!paymentAmount || Number(paymentAmount) <= 0 || paymentMutation.isPending}
+            >
               {paymentMutation.isPending && <Loader2 className="h-4 w-4 animate-spin ml-2" />}
               تأكيد الدفعة
             </Button>
